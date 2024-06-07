@@ -6,10 +6,10 @@ To cite our work:
 
 
 ```
-@article{azzolin2022global,
-  title={Global explainability of gnns via logic combination of learned concepts},
-  author={Azzolin, Steve and Longa, Antonio and Barbiero, Pietro and Liò, Pietro and Passerini, Andrea},
-  journal={arXiv preprint arXiv:2210.07147},
+@inproceedings{azzolin2022global,
+  title={Global Explainability of GNNs via Logic Combination of Learned Concepts},
+  author={Azzolin, Steve and Longa, Antonio and Barbiero, Pietro and Lio, Pietro and Passerini, Andrea},
+  booktitle={The Eleventh International Conference on Learning Representations},
   year={2022}
 }
 ```
@@ -19,11 +19,7 @@ To cite our work:
 
 ### Requirements
 
-To install the required packages, run:
-
-```
-conda env create -f env.yml
-```
+Install the required packages listed in `env.txt`.
 
 The [torch-explain](https://pypi.org/project/torch-explain/) package is also needed.
 
