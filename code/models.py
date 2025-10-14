@@ -1,5 +1,16 @@
+import time
+
+import matplotlib.pyplot as plt
+import numpy as np
 import torch
 import torch.nn.functional as F
+import torch_explain as te
+import wandb
+from scipy.stats import hmean
+from sklearn.decomposition import PCA
+from sklearn.metrics import accuracy_score
+from torch_explain.logic.metrics import test_explanation, test_explanations
+from torch_explain.logic.nn import entropy
 from torch_geometric.nn import (
     SAGEConv,
     GCNConv,
@@ -11,17 +22,7 @@ from torch_geometric.nn import (
     GraphConv,
 )
 from torch_scatter import scatter
-import torch_explain as te
-from torch_explain.logic.nn import entropy
-from torch_explain.logic.metrics import test_explanation, test_explanations
-from sklearn.metrics import accuracy_score
-from sklearn.decomposition import PCA
-from scipy.stats import hmean
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-import numpy as np
-import wandb
-import time
+
 import utils
 
 
@@ -31,17 +32,18 @@ class GLGExplainer(torch.nn.Module):
     """
 
     def __init__(
-        self,
-        len_model,
-        le_model,
-        device,
-        hyper_params,
-        classes_names,
-        dataset_name,
-        num_classes,
+            self,
+            len_model,
+            le_model,
+            device,
+            hyper_params,
+            classes_names,
+            dataset_name,
+            num_classes,
     ):
         super().__init__()
 
+        self.run = None
         self.le_model = le_model
         self.len_model = len_model
 
@@ -204,8 +206,8 @@ class GLGExplainer(torch.nn.Module):
                 trues.argmax(-1).cpu(), preds.argmax(-1).cpu()
             )
             acc_overall = (
-                sum(trues[:, :].eq(preds[:, :] > 0).sum(1) == self.num_classes)
-                / len(preds)
+                    sum(trues[:, :].eq(preds[:, :] > 0).sum(1) == self.num_classes)
+                    / len(preds)
             )  # it checks that the LEN predicted only one class. acc_per_class instead consider a sample correct even if the LEN fires both classes
 
         cluster_acc = utils.get_cluster_accuracy(
@@ -241,7 +243,7 @@ class GLGExplainer(torch.nn.Module):
         debug_loss = 1 * F.cross_entropy(prototype_assignements, y)
 
         sample_prototype_distance = (
-            torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
+                torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
         )  # num_sample x num_prototypes
         min_prototype_sample_distance = sample_prototype_distance.T.min(-1).values
         avg_prototype_sample_distance = torch.mean(min_prototype_sample_distance)
@@ -257,13 +259,13 @@ class GLGExplainer(torch.nn.Module):
         return loss, r1_loss, r2_loss, debug_loss
 
     def iterate(
-        self,
-        train_loader,
-        val_loader,
-        name_wandb="",
-        config_wandb=None,
-        save_metrics=True,
-        plot=False,
+            self,
+            train_loader,
+            val_loader,
+            name_wandb="",
+            config_wandb=None,
+            save_metrics=True,
+            plot=False,
     ):
         if self.hyper["log_wandb"]:
             self.run = wandb.init(
@@ -309,7 +311,7 @@ class GLGExplainer(torch.nn.Module):
             )
 
             if self.early_stopping.on_epoch_end(epoch, val_metrics["loss"]):
-                print(f"Early Stopping")
+                print("Early Stopping")
                 print(f"Loading model at epoch {self.early_stopping.best_epoch}")
                 if self.hyper["log_models"]:
                     self.load_state_dict(
@@ -578,13 +580,13 @@ class GLGExplainer(torch.nn.Module):
         self.len_model.to(self.device)
 
     def compute_losses(
-        self,
-        le_embeddings,
-        prototype_assignements,
-        total_losses,
-        concept_vector,
-        y_train_1h,
-        le_y,
+            self,
+            le_embeddings,
+            prototype_assignements,
+            total_losses,
+            concept_vector,
+            y_train_1h,
+            le_y,
     ):
         # debug of prototypes: do direct classification on prototypes
         if self.hyper["debug_prototypes"]:
@@ -611,7 +613,7 @@ class GLGExplainer(torch.nn.Module):
         # R1 loss: push each prototype to be close to at least one example
         if self.hyper["coeff_r1"] > 0:
             sample_prototype_distance = (
-                torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
+                    torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
             )  # num_sample x num_prototypes
             min_prototype_sample_distance = sample_prototype_distance.T.min(-1).values
             avg_prototype_sample_distance = torch.mean(min_prototype_sample_distance)
@@ -623,7 +625,7 @@ class GLGExplainer(torch.nn.Module):
         # R2 loss: Push every example to be close to a sample
         if self.hyper["coeff_r2"] > 0:
             sample_prototype_distance = (
-                torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
+                    torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
             )
             min_sample_prototype_distance = sample_prototype_distance.min(-1).values
             avg_sample_prototype_distance = torch.mean(min_sample_prototype_distance)
@@ -635,8 +637,8 @@ class GLGExplainer(torch.nn.Module):
         # Logic loss defined by Entropy Layer
         if self.hyper["coeff_logic_loss"] > 0:
             logic_loss = self.hyper[
-                "coeff_logic_loss"
-            ] * te.nn.functional.entropy_logic_loss(self.len_model)
+                             "coeff_logic_loss"
+                         ] * te.nn.functional.entropy_logic_loss(self.len_model)
             total_losses["logic_loss"] += logic_loss.detach()
         else:
             logic_loss = torch.tensor(0.0, device=self.device)
@@ -658,9 +660,9 @@ class GLGExplainer(torch.nn.Module):
         if self.hyper["coeff_divloss"] > 0:
             proto_norm = F.normalize(self.prototype_vectors, p=2, dim=1)
             cos_distances = (
-                torch.mm(proto_norm, torch.t(proto_norm))
-                - torch.eye(proto_norm.shape[0]).to(self.device)
-                - 0.2
+                    torch.mm(proto_norm, torch.t(proto_norm))
+                    - torch.eye(proto_norm.shape[0]).to(self.device)
+                    - 0.2
             )
             matrix2 = torch.zeros(cos_distances.shape).to(self.device)
             div_loss = self.hyper["coeff_divloss"] * torch.sum(
@@ -692,14 +694,14 @@ class GLGExplainer(torch.nn.Module):
             distribution_entropy_loss = torch.tensor(0.0, device=self.device)
 
         loss = (
-            len_loss
-            + logic_loss
-            + prototype_distance_loss
-            + r1_loss
-            + r2_loss
-            + concept_entropy_loss
-            + div_loss
-            + distribution_entropy_loss
+                len_loss
+                + logic_loss
+                + prototype_distance_loss
+                + r1_loss
+                + r2_loss
+                + concept_entropy_loss
+                + div_loss
+                + distribution_entropy_loss
         )
         total_losses["loss"] += loss.detach()
         return loss, y_pred
@@ -722,14 +724,14 @@ class LEEmbedder(torch.nn.Module):
     """
 
     def __init__(
-        self,
-        num_features,
-        activation,
-        num_gnn_hidden=20,
-        dropout=0.1,
-        num_hidden=10,
-        num_layers=2,
-        backbone="GIN",
+            self,
+            num_features,
+            activation,
+            num_gnn_hidden=20,
+            dropout=0.1,
+            num_hidden=10,
+            num_layers=2,
+            backbone="GIN",
     ):
         super().__init__()
 

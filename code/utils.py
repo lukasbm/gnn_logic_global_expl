@@ -1,12 +1,13 @@
+import random
+
+import matplotlib.pyplot as plt
+import networkx as nx
+import numpy as np
 import torch
+import torch.nn.functional as F
 from torch_geometric.data import InMemoryDataset, Data
 from torch_geometric.loader import DataLoader
 from torch_geometric.utils import from_networkx, to_networkx
-import numpy as np
-import networkx as nx
-import random
-import torch.nn.functional as F
-import matplotlib.pyplot as plt
 
 
 class LocalExplanationsDataset(InMemoryDataset):
@@ -15,17 +16,17 @@ class LocalExplanationsDataset(InMemoryDataset):
     """
 
     def __init__(
-        self,
-        root,
-        adjs,
-        feature_type,
-        belonging,
-        y=None,
-        task_y=None,
-        precomputed_embeddings=None,
-        transform=None,
-        pre_transform=None,
-        pre_filter=None,
+            self,
+            root,
+            adjs,
+            feature_type,
+            belonging,
+            y=None,
+            task_y=None,
+            precomputed_embeddings=None,
+            transform=None,
+            pre_transform=None,
+            pre_filter=None,
     ):
         super().__init__(root, transform, pre_transform, pre_filter)
         data_list = []
@@ -133,7 +134,7 @@ class EarlyStopping:
         self.patience = patience
         self.wait = 0
         self.stopped_epoch = 0
-        self.best = np.Inf
+        self.best = np.inf
         self.best_epoch = 0
         self.stop_training = False
 
@@ -163,7 +164,7 @@ def pairwise_dist(embeddings, squared=False):
     dot_prod = embeddings.mm(embeddings.T)
     square_norm = dot_prod.diag()
     dist = (
-        square_norm.unsqueeze(0) - 2 * dot_prod + square_norm.unsqueeze(1)
+            square_norm.unsqueeze(0) - 2 * dot_prod + square_norm.unsqueeze(1)
     )  # Pairwise distances
     dist = dist.clamp(
         min=0
@@ -171,11 +172,11 @@ def pairwise_dist(embeddings, squared=False):
     if not squared:
         mask = (dist == 0).float()  # 1 in the positions where dist==0, otherwise 0
         dist = (
-            dist + 1e-16 * mask
+                dist + 1e-16 * mask
         )  # Because the gradient of sqrt is infinite when dist==0, add a small epsilon where dist==0
         dist = torch.sqrt(dist)
         dist = dist * (
-            1 - mask
+                1 - mask
         )  # Correct the epsilon added: set the distances on the mask to be 0
     return dist
 

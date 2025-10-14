@@ -1,10 +1,12 @@
-import numpy as np
 import copy
 import os
+from collections import defaultdict
+
 import networkx as nx
+import numpy as np
 from networkx.algorithms import isomorphism
 from networkx.generators import classic
-from collections import defaultdict
+
 import utils
 
 base = "../local_explanations/"
@@ -18,7 +20,6 @@ house.add_edge(1, 4)
 house.add_edge(4, 3)
 grid = nx.grid_2d_graph(3, 3)
 wheel = classic.wheel_graph(6)
-
 
 pattern_no2 = nx.Graph()
 pattern_no2.add_nodes_from(
@@ -50,7 +51,7 @@ posteriori_etn_classes_names = ["N", "M", "NA", "NP", "NM", "MA", "NMA", "O"]
 def elbow_method(weights, index_stopped=None, min_num_include=7, backup=None):
     sorted_weights = sorted(weights, reverse=True)
     sorted_weights = (
-        np.convolve(sorted_weights, np.ones(min_num_include), "valid") / min_num_include
+            np.convolve(sorted_weights, np.ones(min_num_include), "valid") / min_num_include
     )
 
     stop = np.mean(sorted_weights) if backup is None else backup  # backup threshold
@@ -59,7 +60,7 @@ def elbow_method(weights, index_stopped=None, min_num_include=7, backup=None):
             continue
         if sorted_weights[i - 1] - sorted_weights[i] > 0.0:
             if sorted_weights[i - 1] - sorted_weights[i] >= 40 * (
-                sorted_weights[0] - sorted_weights[i - 2]
+                    sorted_weights[0] - sorted_weights[i - 2]
             ) / 100 + (sorted_weights[0] - sorted_weights[i - 2]):
                 stop = sorted_weights[i]
                 if index_stopped is not None:
@@ -155,14 +156,14 @@ def evaluate_cutting(ori_adjs, adjs):
 # read local explanations and cut them based on a certain policy
 ##
 def read_bamultishapes(
-    explainer="PGExplainer",
-    dataset="BAMultiShapes",
-    model="GCN",
-    split="TRAIN",
-    evaluate_method=False,
-    remove_mix=False,
-    min_num_include=5,
-    manual_cut=None,
+        explainer="PGExplainer",
+        dataset="BAMultiShapes",
+        model="GCN",
+        split="TRAIN",
+        evaluate_method=False,
+        remove_mix=False,
+        min_num_include=5,
+        manual_cut=None,
 ):
     base_path = base + f"{explainer}/{dataset}/{model}/"
     adjs, edge_weights, index_stopped = [], [], []
@@ -286,12 +287,12 @@ def read_bamultishapes(
 # read local explanations and cut them based on a certain policy
 ##
 def read_mutagenicity(
-    explainer="PGExplainer",
-    model="GCN_TF",
-    split="TRAIN",
-    evaluate_method=True,
-    min_num_include=None,
-    manual_cut=None,
+        explainer="PGExplainer",
+        model="GCN_TF",
+        split="TRAIN",
+        evaluate_method=True,
+        min_num_include=None,
+        manual_cut=None,
 ):
     base_path = base + f"{explainer}/Mutagenicity/{model}/"
     adjs, edge_weights, index_stopped = [], [], []
@@ -326,7 +327,7 @@ def read_mutagenicity(
 
                 connected_components = list(nx.connected_components(G))
                 if (
-                    len(connected_components) == adj.shape[0]
+                        len(connected_components) == adj.shape[0]
                 ):  # only single nodes as connected component. No edges in the graph
                     continue
                 else:
@@ -360,7 +361,7 @@ def read_mutagenicity(
                             if not pattern_found:
                                 le_classes.append(2)
                             if (
-                                le_classes[-1] == 0
+                                    le_classes[-1] == 0
                             ):  # temprary remove class 0 since there is just 1 example
                                 del le_classes[-1]
                                 continue
@@ -417,12 +418,12 @@ def convert_labels_to_names(attrs):
 # read local explanations and cut them based on a certain policy
 ##
 def read_hin(
-    explainer="PGExplainer",
-    model="GCN",
-    split="TRAIN",
-    min_num_include=2,
-    manual_cut=None,
-    priori_annotation=True,
+        explainer="PGExplainer",
+        model="GCN",
+        split="TRAIN",
+        min_num_include=2,
+        manual_cut=None,
+        priori_annotation=True,
 ):
     base_path = base + f"{explainer}/HIN/{model}/"  # ETN_no_split_t1t2_val_643
     adjs, edge_weights, index_stopped = [], [], []

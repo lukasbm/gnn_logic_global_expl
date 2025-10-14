@@ -1,9 +1,8 @@
-from networkx.generators import random_graphs, lattice, small, classic
-import networkx as nx
 import pickle as pkl
-import random
+
+import networkx as nx
 import numpy as np
-from networkx.algorithms.operators.binary import compose, union
+from networkx.generators import random_graphs, lattice, small, classic
 
 
 def merge_graphs(g1, g2, nb_random_edges=1):
@@ -83,16 +82,20 @@ def generate(num_samples):
     feats = []
     nb_node_ba = 40
 
+    # half class 1
     for _ in range(int(num_samples / 2)):
         g = generate_class1(nb_random_edges=1, nb_node_ba=nb_node_ba)
         adjs.append(nx.adjacency_matrix(g).A)
         labels.append(0)
+        # 10 artificial features on each node, each set to 0.1
         feats.append(list(np.ones((len(g.nodes()), 10)) / 10))
 
+    # half class 0
     for _ in range(int(num_samples / 2)):
         g = generate_class0(nb_random_edges=1, nb_node_ba=nb_node_ba)
         adjs.append(nx.adjacency_matrix(g).A)
         labels.append(1)
+        # 10 artificial features on each node, each set to 0.1
         feats.append(list(np.ones((len(g.nodes()), 10)) / 10))
     return adjs, feats, labels
 
