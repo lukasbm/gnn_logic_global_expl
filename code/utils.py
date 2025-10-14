@@ -17,16 +17,16 @@ class LocalExplanationsDataset(InMemoryDataset):
 
     def __init__(
             self,
-            root,
-            adjs,
+            root,  # root directory where the dataset should be saved
+            adjs,  # list of adjacency matrices of the local explanations
             feature_type,
             belonging,
             y=None,
             task_y=None,
             precomputed_embeddings=None,
-            transform=None,
-            pre_transform=None,
-            pre_filter=None,
+            transform=None,  # transform function that takes in a Data object and returns a transformed version
+            pre_transform=None,  # pre-transform function that takes in a Data object and returns a transformed version
+            pre_filter=None,  # pre-filter function that takes in a Data object and returns a boolean value
     ):
         super().__init__(root, transform, pre_transform, pre_filter)
         data_list = []
@@ -243,12 +243,12 @@ def focal_loss(logits, targets, gamma, alpha):
     return loss
 
 
-def BCEWithLogitsLoss(logits, targets, gamma, alpha):
+def bce_with_logits_loss(logits, targets, gamma, alpha):
     loss = F.binary_cross_entropy_with_logits(logits, targets)
     return loss
 
 
-def CEWithLogitsLoss(logits, targets, gamma, alpha):
+def ce_with_logits_loss(logits, targets, gamma, alpha):
     loss = F.cross_entropy(logits, targets)
     return loss
 
@@ -299,6 +299,10 @@ def assemble_raw_explanations(explanations_raw):
         ret.append(f"({expl})")
     return " | ".join(ret)
 
+
+##############################
+###### EXPERIMENT SPECIFIC STUFF
+##############################
 
 def plot_molecule(data, adj=None, node_features=None, composite_plot=False):
     if adj is None and node_features is None:

@@ -11,6 +11,7 @@ import utils
 
 base = "../local_explanations/"
 
+# define patterns
 house = nx.Graph()
 house.add_edge(0, 1)
 house.add_edge(0, 2)
@@ -18,7 +19,9 @@ house.add_edge(2, 1)
 house.add_edge(2, 3)
 house.add_edge(1, 4)
 house.add_edge(4, 3)
+
 grid = nx.grid_2d_graph(3, 3)
+
 wheel = classic.wheel_graph(6)
 
 pattern_no2 = nx.Graph()
@@ -33,6 +36,7 @@ pattern_nh2.add_nodes_from(
 )
 pattern_nh2.add_edges_from([(0, 1), (1, 2)])
 
+# define classes
 bamultishapes_classes_names = [
     "house",
     "grid",
@@ -48,7 +52,12 @@ priori_etn_classes_names = ["M", "N", "NA", "PAT", "NP", "MN", "MP", "OTHERS"]
 posteriori_etn_classes_names = ["N", "M", "NA", "NP", "NM", "MA", "NMA", "O"]
 
 
+# determine cutting point using elbow method
 def elbow_method(weights, index_stopped=None, min_num_include=7, backup=None):
+    # weights usually a 2D array
+    # index_stopped is a list to store the cutting point
+    # min_num_include: minimum number of edges to include in the explanation
+    # backup: backup threshold if no cutting point is found
     sorted_weights = sorted(weights, reverse=True)
     sorted_weights = (
             np.convolve(sorted_weights, np.ones(min_num_include), "valid") / min_num_include
@@ -84,6 +93,8 @@ def assign_class(pattern_matched):
             return 5
         elif 1 in pattern_matched and 2 in pattern_matched:
             return 6
+        else:
+            return None
 
 
 def label_explanation(G, house, grid, wheel, return_raw=False):
@@ -167,6 +178,7 @@ def read_bamultishapes(
 ):
     base_path = base + f"{explainer}/{dataset}/{model}/"
     adjs, edge_weights, index_stopped = [], [], []
+    # ori = original
     ori_adjs, ori_edge_weights, ori_classes, belonging, ori_predictions = (
         [],
         [],
@@ -186,84 +198,80 @@ def read_bamultishapes(
         0,
         0,
     )
-    for split in [split]:
-        path = base_path + split + "/"
-        # path_emb = base_emb + split + "/"
-        for c in ["1", "0"]:
-            for pp in os.listdir(path + c + "/"):
-                graph_id = int(pp.split(".")[0])
-                adj = np.load(path + c + "/" + pp, allow_pickle=True)
-                g = nx.from_numpy_array(adj)
 
-                # ori_predictions.append(prediction)
-                # emb = np.load(path_emb + c + "/" + str(graph_id) + ".pkl", allow_pickle=True)
-                # gnn_embeddings.append(emb)
+    path = base_path + split + "/"
+    for c in ["1", "0"]:
+        for pp in os.listdir(path + c + "/"):
+            # load each file from a class
+            adj = np.load(path + c + "/" + pp, allow_pickle=True)
+            g = nx.from_numpy_array(adj)
 
-                cut = (
-                    elbow_method(np.triu(adj).flatten(), index_stopped, min_num_include)
-                    if manual_cut is None
-                    else manual_cut
-                )
-                masked = copy.deepcopy(adj)
-                masked[masked <= cut] = 0
-                masked[masked > cut] = 1
-                G = nx.from_numpy_matrix(masked)
+            cut = (
+                elbow_method(np.triu(adj).flatten(), index_stopped, min_num_include)
+                if manual_cut is None
+                else manual_cut
+            )
+            masked = copy.deepcopy(adj)
+            masked[masked <= cut] = 0
+            masked[masked > cut] = 1
+            G = nx.from_numpy_matrix(masked)
 
-                added = 0
-                graph_labels = label_explanation(g, house, grid, wheel, return_raw=True)
-                gnn_pred = int(pp.split("_")[0])
-                # if gnn_pred != int(c):
-                #    summary_predictions["wrong"].append(assign_class(graph_labels))
-                #    continue
-                summary_predictions["correct"].append(assign_class(graph_labels))
-                total_cc_labels.append([])
-                cc_labels = []
-                for cc in nx.connected_components(G):
-                    if len(cc) > 2:
-                        G1 = G.subgraph(cc)
-                        if not nx.diameter(G1) == len(G1.edges()):  # if is not a line
-                            cc_lbl = label_explanation(
-                                G1, house, grid, wheel, return_raw=True
-                            )
-                            if remove_mix and assign_class(cc_lbl) >= 4:
-                                num_multi_shapes_removed += 1
-                                if added:
-                                    print("added = ", added)
-                                    del (
-                                        adjs[-1],
-                                        edge_weights[-1],
-                                        belonging[-1],
-                                        total_cc_labels[-1],
-                                        le_classes[-1],
-                                    )
-                                    added = 0
-                                break
-                            added += 1
-                            cc_labels.extend(cc_lbl)
-                            total_cc_labels[-1].extend(cc_lbl)
-                            adjs.append(nx.to_numpy_matrix(G1))
-                            edge_weights.append(nx.get_edge_attributes(G1, "weight"))
-                            belonging.append(num_iter)
-                            le_classes.append(assign_class(cc_lbl))
-
-                            if gnn_embeddings != []:
-                                nodes_to_keep = list(G1.nodes())
-                                to_keep = gnn_embeddings[-1][nodes_to_keep]
-                                precomputed_embeddings.append(to_keep)
-                if total_cc_labels[-1] == []:
-                    del total_cc_labels[-1]
-                if added:
-                    if graph_labels != []:
-                        total_graph_labels.append(graph_labels)
-                    num_iter += 1
-                    ori_adjs.append(adj)
-                    ori_edge_weights.append(nx.get_edge_attributes(g, "weight"))
-                    ori_classes.append(gnn_pred)  # c | gnn_pred
-                    for lbl in graph_labels:
-                        if lbl not in cc_labels:
-                            num_class_relationship_broken += 1
+            added = 0
+            graph_labels = label_explanation(g, house, grid, wheel, return_raw=True)
+            gnn_pred = int(pp.split("_")[0])
+            # if gnn_pred != int(c):
+            #    summary_predictions["wrong"].append(assign_class(graph_labels))
+            #    continue
+            summary_predictions["correct"].append(assign_class(graph_labels))
+            total_cc_labels.append([])
+            cc_labels = []
+            for cc in nx.connected_components(G):
+                if len(cc) > 2:
+                    G1 = G.subgraph(cc)
+                    if not nx.diameter(G1) == len(G1.edges()):  # if is not a line
+                        cc_lbl = label_explanation(
+                            G1, house, grid, wheel, return_raw=True
+                        )
+                        if remove_mix and assign_class(cc_lbl) >= 4:
+                            num_multi_shapes_removed += 1
+                            if added:
+                                print("added = ", added)
+                                del (
+                                    adjs[-1],
+                                    edge_weights[-1],
+                                    belonging[-1],
+                                    total_cc_labels[-1],
+                                    le_classes[-1],
+                                )
+                                added = 0
                             break
-                cont_num_iter += 1
+                        added += 1
+                        cc_labels.extend(cc_lbl)
+                        total_cc_labels[-1].extend(cc_lbl)
+                        adjs.append(nx.to_numpy_matrix(G1))
+                        edge_weights.append(nx.get_edge_attributes(G1, "weight"))
+                        belonging.append(num_iter)
+                        le_classes.append(assign_class(cc_lbl))
+
+                        if gnn_embeddings != []:
+                            nodes_to_keep = list(G1.nodes())
+                            to_keep = gnn_embeddings[-1][nodes_to_keep]
+                            precomputed_embeddings.append(to_keep)
+            if total_cc_labels[-1] == []:
+                del total_cc_labels[-1]
+            if added:
+                if graph_labels != []:
+                    total_graph_labels.append(graph_labels)
+                num_iter += 1
+                ori_adjs.append(adj)
+                ori_edge_weights.append(nx.get_edge_attributes(g, "weight"))
+                ori_classes.append(gnn_pred)  # c | gnn_pred
+                for lbl in graph_labels:
+                    if lbl not in cc_labels:
+                        num_class_relationship_broken += 1
+                        break
+            cont_num_iter += 1
+
     belonging = utils.normalize_belonging(belonging)
     if evaluate_method:
         evaluate_cutting(ori_adjs, adjs)

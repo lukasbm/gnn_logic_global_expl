@@ -95,9 +95,9 @@ class GLGExplainer(torch.nn.Module):
             self.loss_len = utils.focal_loss
         else:
             if self.num_classes == 2:
-                self.loss_len = utils.BCEWithLogitsLoss
+                self.loss_len = utils.bce_with_logits_loss
             elif self.num_classes == 3:
-                self.loss_len = utils.CEWithLogitsLoss
+                self.loss_len = utils.ce_with_logits_loss
             else:
                 raise NotImplementedError("num_classes implemented <= 3")
 
