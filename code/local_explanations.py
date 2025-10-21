@@ -169,6 +169,59 @@ def evaluate_cutting(ori_adjs, adjs):
 ##
 # read local explanations and cut them based on a certain policy
 ##
+def _process_file(file_path, class_label, house, grid, wheel, remove_mix, min_num_include, manual_cut, index_stopped):
+    """Process a single explanation file and return extracted components."""
+    adj = np.load(file_path, allow_pickle=True)
+    g = nx.from_numpy_array(adj)
+
+    # Determine threshold to cut the adjacency matrix
+    cut = elbow_method(np.triu(adj).flatten(), index_stopped, min_num_include) if manual_cut is None else manual_cut
+
+    # Apply threshold mask
+    masked = copy.deepcopy(adj)
+    masked[masked <= cut] = 0
+    masked[masked > cut] = 1
+    G = nx.from_numpy_matrix(masked)
+
+    # Extract graph-level patterns
+    graph_labels = label_explanation(g, house, grid, wheel, return_raw=True)
+    gnn_pred = int(os.path.basename(file_path).split("_")[0])
+
+    # Process connected components
+    components = []
+    for cc in nx.connected_components(G):
+        if len(cc) > 2:
+            G1 = G.subgraph(cc)
+            # Skip if it's a line graph
+            if nx.diameter(G1) == len(G1.edges()):
+                continue
+
+            cc_lbl = label_explanation(G1, house, grid, wheel, return_raw=True)
+
+            # Skip mixed patterns if requested
+            if remove_mix and assign_class(cc_lbl) >= 4:
+                return None  # Signal to skip this file
+
+            components.append({
+                'adj': nx.to_numpy_matrix(G1),
+                'edge_weights': nx.get_edge_attributes(G1, "weight"),
+                'label': assign_class(cc_lbl),
+                'cc_label': cc_lbl
+            })
+
+    if not components:
+        return None
+
+    return {
+        'components': components,
+        'ori_adj': adj,
+        'ori_edge_weights': nx.get_edge_attributes(g, "weight"),
+        'ori_class': gnn_pred,
+        'graph_labels': graph_labels,
+        'assigned_class': assign_class(graph_labels)
+    }
+
+
 def read_bamultishapes(
         explainer="PGExplainer",
         dataset="BAMultiShapes",
@@ -179,131 +232,153 @@ def read_bamultishapes(
         min_num_include=5,
         manual_cut=None,
 ):
+    """Read and process BAMultiShapes explanations."""
     base_path = base + f"{explainer}/{dataset}/{model}/"
+    path = base_path + split + "/"
 
-    # torch geometric style format?
-    adjs, edge_weights, index_stopped = [], [], []
-
-    # ori = original
-    ori_adjs, ori_edge_weights, ori_classes, belonging, ori_predictions = (
-        [],
-        [],
-        [],
-        [],
-        [],
-    )
-    precomputed_embeddings, gnn_embeddings = [], []
-    total_graph_labels, total_cc_labels, le_classes = [], [], []
-
-    global summary_predictions
+    # Initialize collections
+    adjs, edge_weights, belonging, le_classes = [], [], [], []
+    ori_adjs, ori_edge_weights, ori_classes = [], [], []
+    index_stopped = []
     summary_predictions = {"correct": [], "wrong": []}
 
-    num_multi_shapes_removed, num_class_relationship_broken, cont_num_iter, num_iter = (
-        0,
-        0,
-        0,
-        0,
-    )
+    stats = {
+        'num_multi_shapes_removed': 0,
+        'num_class_relationship_broken': 0
+    }
 
-    # interpreting this method is worthless if i don't know what the explainer produced
+    graph_id = 0
 
-    path = base_path + split + "/"
-    for c in ["1", "0"]:  # binary class labels!
-        for pp in os.listdir(path + c + "/"):
-            # load each file from a class (pickel file only contains a networkx graph)
-            adj = np.load(path + c + "/" + pp, allow_pickle=True)
-            g = nx.from_numpy_array(adj)
+    # Process files by class
+    for class_label in ["1", "0"]:
+        class_path = os.path.join(path, class_label)
 
-            # determine a threshold to cut the adjacency matrix (explanation)
-            cut = (
-                elbow_method(np.triu(adj).flatten(), index_stopped, min_num_include)
-                if manual_cut is None
-                else manual_cut
+        for filename in os.listdir(class_path):
+            file_path = os.path.join(class_path, filename)
+
+            # Process single file
+            result = _process_file(
+                file_path, class_label, house, grid, wheel,
+                remove_mix, min_num_include, manual_cut, index_stopped
             )
-            masked = copy.deepcopy(adj)
-            masked[masked <= cut] = 0
-            masked[masked > cut] = 1
-            G = nx.from_numpy_matrix(masked)
-            # now G is the explanation graph after masking (undirected i guess)
 
-            added = 0
-            # find the relevant patterns in the explanation
-            graph_labels = label_explanation(g, house, grid, wheel, return_raw=True)
-            gnn_pred = int(pp.split("_")[0])  # (predicted) class is in file name
-            summary_predictions["correct"].append(assign_class(graph_labels))
+            if result is None:
+                stats['num_multi_shapes_removed'] += 1
+                continue
 
-            # go over the connected components of the cut explanation graph
-            total_cc_labels.append([])
+            # Extract components
             cc_labels = []
-            for cc in nx.connected_components(G):
-                if len(cc) > 2:
-                    G1 = G.subgraph(cc)
-                    if not nx.diameter(G1) == len(G1.edges()):  # if is not a line
-                        cc_lbl = label_explanation(
-                            G1, house, grid, wheel, return_raw=True
-                        )
-                        if remove_mix and assign_class(cc_lbl) >= 4:
-                            num_multi_shapes_removed += 1
-                            if added:
-                                print("added = ", added)
-                                del (
-                                    adjs[-1],
-                                    edge_weights[-1],
-                                    belonging[-1],
-                                    total_cc_labels[-1],
-                                    le_classes[-1],
-                                )
-                                added = 0
-                            break
-                        added += 1
-                        cc_labels.extend(cc_lbl)
-                        total_cc_labels[-1].extend(cc_lbl)
-                        adjs.append(nx.to_numpy_matrix(G1))
-                        edge_weights.append(nx.get_edge_attributes(G1, "weight"))
-                        belonging.append(num_iter)
-                        le_classes.append(assign_class(cc_lbl))
+            for comp in result['components']:
+                adjs.append(comp['adj'])
+                edge_weights.append(comp['edge_weights'])
+                belonging.append(graph_id)
+                le_classes.append(comp['label'])
+                cc_labels.extend(comp['cc_label'])
 
-                        if gnn_embeddings != []:
-                            nodes_to_keep = list(G1.nodes())
-                            to_keep = gnn_embeddings[-1][nodes_to_keep]
-                            precomputed_embeddings.append(to_keep)
-            if total_cc_labels[-1] == []:
-                del total_cc_labels[-1]
-            if added:
-                if graph_labels != []:
-                    total_graph_labels.append(graph_labels)
-                num_iter += 1
-                ori_adjs.append(adj)
-                ori_edge_weights.append(nx.get_edge_attributes(g, "weight"))
-                ori_classes.append(gnn_pred)  # c | gnn_pred
-                for lbl in graph_labels:
-                    if lbl not in cc_labels:
-                        num_class_relationship_broken += 1
-                        break
-            cont_num_iter += 1
+            # Store original data
+            ori_adjs.append(result['ori_adj'])
+            ori_edge_weights.append(result['ori_edge_weights'])
+            ori_classes.append(result['ori_class'])
+            summary_predictions["correct"].append(result['assigned_class'])
+
+            # Check if patterns were preserved
+            if result['graph_labels'] and any(lbl not in cc_labels for lbl in result['graph_labels']):
+                stats['num_class_relationship_broken'] += 1
+
+            graph_id += 1
 
     belonging = utils.normalize_belonging(belonging)
+
     if evaluate_method:
         evaluate_cutting(ori_adjs, adjs)
-        print(
-            "num_class_relationship_broken: ",
-            num_class_relationship_broken,
-            " num_multi_shapes_removed:",
-            num_multi_shapes_removed,
-        )
-    return (
-        adjs,
-        edge_weights,
-        ori_classes,
-        belonging,
-        summary_predictions,
-        le_classes,
-    )  # (total_graph_labels, total_cc_labels)
+        print(f"num_class_relationship_broken: {stats['num_class_relationship_broken']}, "
+              f"num_multi_shapes_removed: {stats['num_multi_shapes_removed']}")
+
+    return adjs, edge_weights, ori_classes, belonging, summary_predictions, le_classes
 
 
 ##
 # read local explanations and cut them based on a certain policy
 ##
+def _process_mutagenicity_file(file_path, features_path, class_label, manual_cut, index_stopped):
+    """Process a single mutagenicity explanation file."""
+    graph_id = int(os.path.basename(file_path).split("_")[1].split(".")[0])
+    gnn_pred = int(os.path.basename(file_path).split("_")[0])
+
+    adj = np.load(file_path, allow_pickle=True)
+    features = np.load(features_path, allow_pickle=True)
+
+    # Determine threshold
+    cut = elbow_method(np.triu(adj).flatten(), index_stopped, min_num_include=2) if manual_cut is None else manual_cut
+
+    # Apply mask
+    masked = copy.deepcopy(adj)
+    masked[masked < cut] = 0
+    masked[masked >= cut] = 1
+    G = nx.from_numpy_matrix(masked)
+
+    connected_components = list(nx.connected_components(G))
+
+    # Skip if only isolated nodes
+    if len(connected_components) == adj.shape[0]:
+        return None
+
+    # Process connected components
+    components = []
+    for cc in connected_components:
+        if len(cc) < 2:  # Skip single nodes
+            continue
+
+        G1 = G.subgraph(cc)
+
+        # Skip if too large
+        if len(G1.nodes()) >= len(G.nodes()) - 3:
+            continue
+
+        nodes_to_keep = list(G1.nodes())
+        to_keep = features[nodes_to_keep]
+
+        # Add atom type attribute
+        for n in nodes_to_keep:
+            G1.nodes[n]["atom_type"] = features[n].argmax(-1)
+
+        # Match patterns
+        pattern_class = 2  # Default: others
+        for i, pattern in enumerate([pattern_nh2, pattern_no2]):
+            GM = isomorphism.GraphMatcher(
+                G1, pattern,
+                node_match=isomorphism.categorical_node_match(["atom_type"], [0])
+            )
+            if GM.subgraph_is_isomorphic():
+                pattern_class = i
+                break
+
+        # Skip class 0 (only 1 example)
+        if pattern_class == 0:
+            continue
+
+        components.append({
+            'adj': nx.to_numpy_matrix(G1),
+            'edge_weights': nx.get_edge_attributes(G1, "weight"),
+            'embeddings': to_keep,
+            'nodes_kept': nodes_to_keep,
+            'class': pattern_class - 1  # Adjust class
+        })
+
+    if not components:
+        return None
+
+    return {
+        'components': components,
+        'ori_adj': adj,
+        'ori_features': features,
+        'ori_edge_weights': nx.get_edge_attributes(nx.from_numpy_array(adj), "weight"),
+        'ori_class': gnn_pred,
+        'graph_id': graph_id,
+        'class_label': int(class_label)
+    }
+
+
 def read_mutagenicity(
         explainer="PGExplainer",
         model="GCN_TF",
@@ -312,129 +387,152 @@ def read_mutagenicity(
         min_num_include=None,
         manual_cut=None,
 ):
+    """Read and process Mutagenicity explanations."""
     base_path = base + f"{explainer}/Mutagenicity/{model}/"
-    adjs, edge_weights, index_stopped = [], [], []
-    ori_adjs, ori_edge_weights, ori_classes, belonging = [], [], [], []
-    precomputed_embeddings, ori_embeddings = [], []
-    le_classes = []
-    ori_idxs, nodes_kept = [], []
+    path = base_path + split + "/"
+
+    # Initialize collections
+    adjs, edge_weights, belonging, le_classes = [], [], [], []
+    ori_adjs, ori_edge_weights, ori_classes = [], [], []
+    precomputed_embeddings, nodes_kept = [], []
+    ori_idxs = []
+    index_stopped = []
     summary_predictions = defaultdict(list)
 
-    cont_num_iter, num_iter = 0, 0
-    for split in [split]:
-        path = base_path + split + "/"
-        for c in ["0", "1"]:
-            for pp in os.listdir(path + c + "/"):
-                graph_id = int(pp.split("_")[1].split(".")[0])
-                gnn_pred = int(pp.split("_")[0])
-                summary_predictions["correct"].append(int(c))
-                adj = np.load(path + c + "/" + pp, allow_pickle=True)
-                features = np.load(path + "features" + "/" + pp, allow_pickle=True)
+    graph_id = 0
 
-                if manual_cut is None:
-                    cut = elbow_method(
-                        np.triu(adj).flatten(), index_stopped, min_num_include=2
-                    )
-                else:
-                    cut = manual_cut
+    # Process files by class
+    for class_label in ["0", "1"]:
+        class_path = os.path.join(path, class_label)
+        features_path = os.path.join(path, "features")
 
-                masked = copy.deepcopy(adj)
-                masked[masked < cut] = 0
-                masked[masked >= cut] = 1
-                G = nx.from_numpy_matrix(masked)
+        for filename in os.listdir(class_path):
+            file_path = os.path.join(class_path, filename)
+            feature_file_path = os.path.join(features_path, filename)
 
-                connected_components = list(nx.connected_components(G))
-                if (
-                        len(connected_components) == adj.shape[0]
-                ):  # only single nodes as connected component. No edges in the graph
-                    continue
-                else:
-                    added = 0
-                    for cc in connected_components:
-                        if len(cc) >= 2:  # to exclude single nodes
-                            G1 = G.subgraph(cc)
-                            if len(G1.nodes()) >= len(G.nodes()) - 3:
-                                continue
+            result = _process_mutagenicity_file(
+                file_path, feature_file_path, class_label, manual_cut, index_stopped
+            )
 
-                            nodes_to_keep = list(G1.nodes())
-                            # to_keep = embedding[nodes_to_keep]
-                            to_keep = features[nodes_to_keep]
-                            for n in nodes_to_keep:
-                                G1.nodes[n]["atom_type"] = features[n].argmax(-1)
+            if result is None:
+                continue
 
-                            pattern_found = False
-                            for i, pattern in enumerate([pattern_nh2, pattern_no2]):
-                                if pattern_found:
-                                    continue
-                                GM = isomorphism.GraphMatcher(
-                                    G1,
-                                    pattern,
-                                    node_match=isomorphism.categorical_node_match(
-                                        ["atom_type"], [0]
-                                    ),
-                                )
-                                if GM.subgraph_is_isomorphic():
-                                    pattern_found = True
-                                    le_classes.append(i)
-                            if not pattern_found:
-                                le_classes.append(2)
-                            if (
-                                    le_classes[-1] == 0
-                            ):  # temprary remove class 0 since there is just 1 example
-                                del le_classes[-1]
-                                continue
+            summary_predictions["correct"].append(result['class_label'])
 
-                            added += 1
-                            adjs.append(nx.to_numpy_matrix(G1))
-                            edge_weights.append(nx.get_edge_attributes(G1, "weight"))
-                            belonging.append(num_iter)
-                            nodes_kept.append(nodes_to_keep)
-                            ori_idxs.append(graph_id)
-                            precomputed_embeddings.append(to_keep)
+            # Extract components
+            for comp in result['components']:
+                adjs.append(comp['adj'])
+                edge_weights.append(comp['edge_weights'])
+                belonging.append(graph_id)
+                le_classes.append(comp['class'])
+                precomputed_embeddings.append(comp['embeddings'])
+                nodes_kept.append(comp['nodes_kept'])
+                ori_idxs.append(result['graph_id'])
 
-                if added:
-                    g = nx.from_numpy_array(adj)
-                    num_iter += 1
-                    ori_adjs.append(adj)
-                    ori_embeddings.append(features)
-                    ori_edge_weights.append(nx.get_edge_attributes(g, "weight"))
-                    ori_classes.append(gnn_pred)
-                else:
-                    pass
-                cont_num_iter += 1
+            # Store original data
+            ori_adjs.append(result['ori_adj'])
+            ori_edge_weights.append(result['ori_edge_weights'])
+            ori_classes.append(result['ori_class'])
+
+            graph_id += 1
+
     belonging = utils.normalize_belonging(belonging)
-    le_classes = [l - 1 for l in le_classes]
+
     return (
-        adjs,
-        edge_weights,
-        ori_adjs,
-        ori_classes,
-        belonging,
-        summary_predictions,
-        le_classes,
-        precomputed_embeddings,
+        adjs, edge_weights, ori_adjs, ori_classes, belonging,
+        summary_predictions, le_classes, precomputed_embeddings
     )
 
 
-def convert_labels_to_names(attrs):
-    ret = []
-    for x in attrs:
-        if x == 0:
-            ret.append("M")
-        if x == 1:
-            ret.append("P")
-        if x == 2:
-            ret.append("A")
-        if x == 3:
-            ret.append("N")
-        if x == 4:
-            ret.append("EGO")
-    return ret
+def _classify_hin_subgraph(node_attrs, priori_annotation, all_names):
+    """Classify a HIN subgraph based on node attributes."""
+    # Extract non-ego attributes
+    no_ego_attrs = {v.item() for v in node_attrs.values() if v.item() != 4}
+
+    if priori_annotation:
+        # Map attribute sets to class labels
+        class_map = {
+            frozenset([0]): 0,      # MED
+            frozenset([3]): 1,      # NUR
+            frozenset([2, 3]): 2,   # NA
+            frozenset([1]): 3,      # PAT
+            frozenset([1, 3]): 4,   # NUR + PAT
+            frozenset([0, 3]): 5,   # MED + NUR
+            frozenset([0, 1]): 6,   # MED + PAT
+        }
+        return class_map.get(frozenset(no_ego_attrs), 7)  # Default: OTHERS
+    else:
+        # Dynamic naming
+        names = "".join(sorted(convert_labels_to_names(no_ego_attrs)))
+        if names not in all_names:
+            all_names[names] = len(all_names)
+        return all_names[names]
 
 
-##
-# read local explanations and cut them based on a certain policy
-##
+def _process_hin_file(file_path, features_path, class_label, manual_cut, index_stopped,
+                     min_num_include, priori_annotation, all_names):
+    """Process a single HIN explanation file."""
+    graph_id = int(os.path.basename(file_path).split("_")[1].split(".")[0])
+    gnn_pred = int(os.path.basename(file_path).split("_")[0])
+
+    adj = np.load(file_path, allow_pickle=True)
+    features = np.load(features_path, allow_pickle=True)
+
+    # Determine threshold
+    cut = elbow_method(
+        np.triu(adj).flatten(), index_stopped, min_num_include=min_num_include
+    ) if manual_cut is None else manual_cut
+
+    # Apply mask
+    masked = copy.deepcopy(adj)
+    masked[masked < cut] = 0
+    masked[masked >= cut] = 1
+    G = nx.from_numpy_matrix(masked)
+
+    # Find ego node
+    ego_node = int(np.argmax(features[:, 4] == 1))
+    assert sum(features[:, 4] == 1) == 1
+
+    # Process connected components containing ego
+    components = []
+    for cc in nx.connected_components(G):
+        if len(cc) < 2 or ego_node not in cc:
+            continue
+
+        G1 = G.subgraph(cc)
+        nodes_to_keep = list(G1.nodes())
+        to_keep = features[nodes_to_keep]
+
+        # Add node attributes
+        for n in nodes_to_keep:
+            G1.nodes[n]["x"] = features[n].argmax(-1)
+
+        # Classify subgraph
+        node_attrs = nx.get_node_attributes(G1, "x")
+        class_label = _classify_hin_subgraph(node_attrs, priori_annotation, all_names)
+
+        components.append({
+            'adj': nx.to_numpy_matrix(G1),
+            'edge_weights': nx.get_edge_attributes(G1, "weight"),
+            'embeddings': to_keep,
+            'nodes_kept': nodes_to_keep,
+            'class': class_label
+        })
+
+    if not components:
+        return None
+
+    return {
+        'components': components,
+        'ori_adj': adj,
+        'ori_features': features,
+        'ori_edge_weights': nx.get_edge_attributes(nx.from_numpy_array(adj), "weight"),
+        'ori_class': gnn_pred,
+        'graph_id': graph_id,
+        'class_label': int(class_label)
+    }
+
+
 def read_hin(
         explainer="PGExplainer",
         model="GCN",
@@ -443,113 +541,66 @@ def read_hin(
         manual_cut=None,
         priori_annotation=True,
 ):
-    base_path = base + f"{explainer}/HIN/{model}/"  # ETN_no_split_t1t2_val_643
-    adjs, edge_weights, index_stopped = [], [], []
-    ori_adjs, ori_edge_weights, ori_classes, belonging = [], [], [], []
-    precomputed_embeddings, ori_embeddings = [], []
-    le_classes = []
-    ori_idxs, nodes_kept = [], []
+    """Read and process HIN explanations."""
+    base_path = base + f"{explainer}/HIN/{model}/"
+    path = base_path + split + "/"
+
+    # Initialize collections
+    adjs, edge_weights, belonging, le_classes = [], [], [], []
+    ori_adjs, ori_edge_weights, ori_classes = [], [], []
+    precomputed_embeddings, nodes_kept = [], []
+    ori_idxs = []
+    index_stopped = []
     summary_predictions = defaultdict(list)
     all_names = {}
-    others = defaultdict(int)
 
-    cont_num_iter, num_iter = 0, 0
-    for split in [split]:
-        path = base_path + split + "/"
-        for c in ["0", "1"]:
-            for pp in os.listdir(path + c + "/"):
-                graph_id = int(pp.split("_")[1].split(".")[0])
-                gnn_pred = int(pp.split("_")[0])
-                # if gnn_pred != int(c):
-                #    summary_predictions["wrong"].append(int(c))
-                #    continue
-                summary_predictions["correct"].append(int(c))
-                adj = np.load(path + c + "/" + pp, allow_pickle=True)
-                features = np.load(path + "features" + "/" + pp, allow_pickle=True)
+    graph_id = 0
 
-                if manual_cut is None:
-                    cut = elbow_method(
-                        np.triu(adj).flatten(),
-                        index_stopped,
-                        min_num_include=min_num_include,
-                    )
-                else:
-                    cut = manual_cut
+    # Process files by class
+    for class_label in ["0", "1"]:
+        class_path = os.path.join(path, class_label)
+        features_path = os.path.join(path, "features")
 
-                masked = copy.deepcopy(adj)
-                masked[masked < cut] = 0
-                masked[masked >= cut] = 1
-                G = nx.from_numpy_matrix(masked)
+        for filename in os.listdir(class_path):
+            file_path = os.path.join(class_path, filename)
+            feature_file_path = os.path.join(features_path, filename)
 
-                ego_node = int(np.argmax(features[:, 4] == 1))
-                assert sum(features[:, 4] == 1) == 1
-                connected_components = list(nx.connected_components(G))
-                added = 0
-                for cc in connected_components:
-                    if len(cc) >= 2 and ego_node in cc:  # to exclude single nodes
-                        G1 = G.subgraph(cc)
-                        nodes_to_keep = list(G1.nodes())
-                        to_keep = features[nodes_to_keep]
-                        for n in nodes_to_keep:
-                            G1.nodes[n]["x"] = features[n].argmax(-1)
+            result = _process_hin_file(
+                file_path, feature_file_path, class_label, manual_cut,
+                index_stopped, min_num_include, priori_annotation, all_names
+            )
 
-                        # Assign tentative class to local explanation
-                        node_attr = nx.get_node_attributes(G1, "x")
-                        no_ego_attrs = set()
-                        for _, v in node_attr.items():
-                            if v.item() != 4:  # exclude EGO
-                                no_ego_attrs.add(v.item())
-                        if priori_annotation:
-                            # Original version
-                            if no_ego_attrs == set([0]):  # MED
-                                le_classes.append(0)
-                            elif no_ego_attrs == set([3]):  # NUR
-                                le_classes.append(1)
-                            elif no_ego_attrs == set([2, 3]):  # NA
-                                le_classes.append(2)
-                            elif no_ego_attrs == set([1]):  # PAT
-                                le_classes.append(3)
-                            elif no_ego_attrs == set([1, 3]):  # NUR + PAT
-                                le_classes.append(4)
-                            elif no_ego_attrs == set([0, 3]):  # MED + NUR
-                                le_classes.append(5)
-                            elif no_ego_attrs == set([0, 1]):  # MED + PAT
-                                le_classes.append(6)
-                            else:
-                                others[str(no_ego_attrs)] += 1
-                                le_classes.append(7)
-                        else:
-                            names = "".join(
-                                sorted(convert_labels_to_names(no_ego_attrs))
-                            )
-                            if names in all_names:
-                                le_classes.append(all_names[names])
-                            else:
-                                all_names[names] = len(all_names.keys())
+            if result is None:
+                continue
 
-                        added += 1
-                        adjs.append(nx.to_numpy_matrix(G1))
-                        edge_weights.append(nx.get_edge_attributes(G1, "weight"))
-                        belonging.append(num_iter)
-                        nodes_kept.append(nodes_to_keep)
-                        ori_idxs.append(graph_id)
-                        precomputed_embeddings.append(to_keep)
-                if added:
-                    g = nx.from_numpy_array(adj)
-                    num_iter += 1
-                    ori_adjs.append(adj)
-                    ori_embeddings.append(features)
-                    ori_edge_weights.append(nx.get_edge_attributes(g, "weight"))
-                    ori_classes.append(gnn_pred)
-                cont_num_iter += 1
+            summary_predictions["correct"].append(result['class_label'])
+
+            # Extract components
+            for comp in result['components']:
+                adjs.append(comp['adj'])
+                edge_weights.append(comp['edge_weights'])
+                belonging.append(graph_id)
+                le_classes.append(comp['class'])
+                precomputed_embeddings.append(comp['embeddings'])
+                nodes_kept.append(comp['nodes_kept'])
+                ori_idxs.append(result['graph_id'])
+
+            # Store original data
+            ori_adjs.append(result['ori_adj'])
+            ori_edge_weights.append(result['ori_edge_weights'])
+            ori_classes.append(result['ori_class'])
+
+            graph_id += 1
+
     belonging = utils.normalize_belonging(belonging)
+
     return (
-        adjs,
-        edge_weights,
-        ori_adjs,
-        ori_classes,
-        belonging,
-        summary_predictions,
-        le_classes,
-        precomputed_embeddings,
+        adjs, edge_weights, ori_adjs, ori_classes, belonging,
+        summary_predictions, le_classes, precomputed_embeddings
     )
+
+
+def convert_labels_to_names(attrs):
+    """Convert attribute indices to label names."""
+    label_map = {0: "M", 1: "P", 2: "A", 3: "N", 4: "EGO"}
+    return [label_map[x] for x in attrs]

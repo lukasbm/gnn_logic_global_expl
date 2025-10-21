@@ -29,56 +29,10 @@ class LocalExplanationsDataset(InMemoryDataset):
             pre_filter=None,  # pre-filter function that takes in a Data object and returns a boolean value
     ):
         super().__init__(root, transform, pre_transform, pre_filter)
-        data_list = []
-        for i, adj in enumerate(adjs):
-            if feature_type == "same":
-                features = torch.full((adj.shape[0], 5), 0.1)
-            elif feature_type == "weights_sum":  # for each node sum the edge weights
-                G = nx.from_numpy_matrix(adj)
-                weights = nx.get_edge_attributes(G, "weight")
-                features = torch.zeros(len(G.nodes()))
-                for n in G.nodes():
-                    neigh = list(G.neighbors(n))
-                    total = 0
-                    for p in neigh:
-                        if (n, p) in weights:
-                            total += weights[(n, p)]
-                        else:
-                            total += weights[(p, n)]
-                    features[n] = total
-                features = features.reshape(-1, 1)
-            elif feature_type == "features":
-                G = nx.from_numpy_matrix(adj)
-                features = torch.zeros((len(G.nodes()), 5))
-
-                d = nx.density(G)
-                clu = np.mean(list(nx.clustering(G).values()))
-                bet = np.mean(list(nx.betweenness_centrality(G).values()))
-                clo = np.mean(list(nx.closeness_centrality(G).values()))
-                emb = [d, clu, bet, clo]
-                for n in G.nodes():
-                    features[n, 0] = G.degree[n]
-                    for q in range(len(emb)):
-                        features[n, q + 1] = emb[q]
-            elif feature_type == "embeddings":
-                features = torch.tensor(precomputed_embeddings[i])
-
-            t = from_networkx(nx.from_numpy_matrix(adj))
-            data = Data(
-                x=features,
-                edge_index=t.edge_index,
-                edge_attr=torch.tensor(t.weight).reshape(-1, 1),
-                num_nodes=adj.shape[0],
-                y=torch.tensor(int(y[i]), dtype=torch.long)
-                if y is not None
-                else None,  # the type of local explanation
-                task_y=torch.tensor(int(task_y[belonging[i]]), dtype=torch.long)
-                if y is not None
-                else None,  # the class of the original input graph
-                le_id=torch.tensor(i, dtype=torch.long),
-                graph_id=belonging[i],
-            )
-            data_list.append(data)
+        data_list = [
+            self._create_data_object(i, adj, feature_type, belonging, y, task_y, precomputed_embeddings)
+            for i, adj in enumerate(adjs)
+        ]
 
         if self.pre_filter is not None:
             data_list = [data for data in data_list if self.pre_filter(data)]
@@ -86,6 +40,81 @@ class LocalExplanationsDataset(InMemoryDataset):
             data_list = [self.pre_transform(data) for data in data_list]
 
         self.data, self.slices = self.collate(data_list)
+
+    def _create_data_object(self, i, adj, feature_type, belonging, y, task_y, precomputed_embeddings):
+        """Create a single PyG Data object from adjacency matrix."""
+        features = self._generate_features(adj, feature_type, precomputed_embeddings, i)
+        G = nx.from_numpy_matrix(adj)
+        t = from_networkx(G)
+
+        return Data(
+            x=features,
+            edge_index=t.edge_index,
+            edge_attr=torch.tensor(t.weight).reshape(-1, 1),
+            num_nodes=adj.shape[0],
+            y=torch.tensor(int(y[i]), dtype=torch.long) if y is not None else None,
+            task_y=torch.tensor(int(task_y[belonging[i]]), dtype=torch.long) if y is not None else None,
+            le_id=torch.tensor(i, dtype=torch.long),
+            graph_id=belonging[i],
+        )
+
+    def _generate_features(self, adj, feature_type, precomputed_embeddings, idx):
+        """Generate node features based on the specified feature type."""
+        if feature_type == "same":
+            return torch.full((adj.shape[0], 5), 0.1)
+
+        elif feature_type == "weights_sum":
+            return self._compute_weight_sum_features(adj)
+
+        elif feature_type == "features":
+            return self._compute_graph_features(adj)
+
+        elif feature_type == "embeddings":
+            return torch.tensor(precomputed_embeddings[idx])
+
+        raise ValueError(f"Unknown feature_type: {feature_type}")
+
+    def _compute_weight_sum_features(self, adj):
+        """Sum edge weights for each node."""
+        G = nx.from_numpy_matrix(adj)
+        weights = nx.get_edge_attributes(G, "weight")
+
+        # Use degree with weights instead of manual loop
+        features = torch.zeros(len(G.nodes()))
+        for n in G.nodes():
+            # Sum weights of incident edges
+            features[n] = sum(
+                weights.get((n, p), weights.get((p, n), 0))
+                for p in G.neighbors(n)
+            )
+        return features.reshape(-1, 1)
+
+    def _compute_graph_features(self, adj):
+        """Compute structural graph features for each node."""
+        G = nx.from_numpy_matrix(adj)
+        num_nodes = len(G.nodes())
+        features = torch.zeros((num_nodes, 5))
+
+        # Compute graph-level metrics once
+        density = nx.density(G)
+        clustering = nx.clustering(G)
+        betweenness = nx.betweenness_centrality(G)
+        closeness = nx.closeness_centrality(G)
+
+        # Compute average metrics
+        avg_clustering = np.mean(list(clustering.values()))
+        avg_betweenness = np.mean(list(betweenness.values()))
+        avg_closeness = np.mean(list(closeness.values()))
+
+        # Assign features: [degree, density, avg_clustering, avg_betweenness, avg_closeness]
+        for n in G.nodes():
+            features[n, 0] = G.degree[n]
+            features[n, 1] = density
+            features[n, 2] = avg_clustering
+            features[n, 3] = avg_betweenness
+            features[n, 4] = avg_closeness
+
+        return features
 
 
 class GroupBatchSampler:
@@ -263,15 +292,21 @@ def get_cluster_accuracy(concept_predictions, classes):
 
 
 def normalize_belonging(belonging):
-    ret = []
-    i = -1
-    for j, elem in enumerate(belonging):
-        if len(ret) > 0 and elem == belonging[j - 1]:
-            ret.append(i)
-        else:
-            i += 1
-            ret.append(i)
-    return ret
+    """Normalize belonging IDs to consecutive integers."""
+    if not belonging:
+        return []
+
+    normalized = []
+    current_id = 0
+    prev_value = None
+
+    for value in belonging:
+        if value != prev_value:
+            current_id += 1
+            prev_value = value
+        normalized.append(current_id - 1)
+
+    return normalized
 
 
 def rewrite_formula_to_close(formula):
@@ -279,25 +314,25 @@ def rewrite_formula_to_close(formula):
     Takes a formula written with open world assumption and converts to closed one, i.e,
     remove every negated literal assuming that missing literals are by default negated
     """
-    ret = []
+    clauses = []
     for clause in formula.split("|"):
-        tmp = "("
-        for f in clause.split("&"):
-            if "~" not in f:
-                if tmp != "(":
-                    tmp += " & "
-                tmp += f.strip().replace(")", "")
-        tmp += ")"
-        ret.sort(key=lambda x: len(x))
-        ret.append(tmp)
-    return " | ".join(ret)
+        # Filter out negated literals and join with &
+        positive_literals = [
+            f.strip().replace(")", "")
+            for f in clause.split("&")
+            if "~" not in f
+        ]
+        if positive_literals:
+            clauses.append(f"({' & '.join(positive_literals)})")
+
+    # Sort by length and join
+    clauses.sort(key=len)
+    return " | ".join(clauses)
 
 
 def assemble_raw_explanations(explanations_raw):
-    ret = []
-    for expl in explanations_raw:
-        ret.append(f"({expl})")
-    return " | ".join(ret)
+    """Wrap explanations in parentheses and join with OR."""
+    return " | ".join(f"({expl})" for expl in explanations_raw)
 
 
 ##############################
@@ -305,71 +340,43 @@ def assemble_raw_explanations(explanations_raw):
 ##############################
 
 def plot_molecule(data, adj=None, node_features=None, composite_plot=False):
-    if adj is None and node_features is None:
-        G = to_networkx(data)
-    else:
-        G = nx.from_numpy_matrix(adj)
-    node_label = (
-        data.x.argmax(-1) if node_features is None else node_features.argmax(-1)
-    )
-    max_label = node_label.max() + 1
-    nmb_nodes = len(node_label)
+    """Plot molecular graph with colored atoms."""
+    # Create graph
+    G = to_networkx(data) if adj is None else nx.from_numpy_matrix(adj)
 
+    # Get node labels
+    node_label = data.x.argmax(-1) if node_features is None else node_features.argmax(-1)
+    max_label = node_label.max() + 1
+
+    # Color mapping for atoms
     colors = [
-        "orange",
-        "red",
-        "lime",
-        "green",
-        "lightseagreen",
-        "orchid",
-        "darksalmon",
-        "darkslategray",
-        "gold",
-        "bisque",
-        "tan",
-        "blue",
-        "indigo",
-        "navy",
+        "orange", "red", "lime", "green", "lightseagreen", "orchid",
+        "darksalmon", "darkslategray", "gold", "bisque", "tan", "blue", "indigo", "navy"
     ]
     color_to_atom = {
-        "orange": "C",
-        "red": "O",
-        "lime": "Cl",
-        "green": "H",
-        "lightseagreen": "N",
-        "orchid": "F",
-        "darksalmon": "Br",
-        "darkslategray": "S",
-        "gold": "P",
-        "bisque": "I",
-        "tan": "Na",
-        "blue": "K",
-        "indigo": "Li",
-        "navy": "Ca",
+        "orange": "C", "red": "O", "lime": "Cl", "green": "H",
+        "lightseagreen": "N", "orchid": "F", "darksalmon": "Br", "darkslategray": "S",
+        "gold": "P", "bisque": "I", "tan": "Na", "blue": "K", "indigo": "Li", "navy": "Ca"
     }
 
-    label2nodes = []
-    for i in range(max_label):
-        label2nodes.append([])
-    for i in range(nmb_nodes):
-        if i in G.nodes():
-            label2nodes[node_label[i]].append(i)
+    # Group nodes by label - use list comprehension instead of nested loops
+    label2nodes = [
+        [i for i in G.nodes() if node_label[i] == label]
+        for label in range(max_label)
+    ]
 
+    # Clean graph if needed
     if adj is not None and node_features is not None:
         G.remove_edges_from(nx.selfloop_edges(G))
         G.remove_nodes_from(list(nx.isolates(G)))
 
+    # Draw graph
     pos = nx.kamada_kawai_layout(G)
-    for i in range(max_label):
-        node_filter = []
-        for j in range(len(label2nodes[i])):
-            node_filter.append(label2nodes[i][j])
-        nx.draw_networkx_nodes(
-            G, pos, nodelist=node_filter, node_color=colors[i], node_size=300
-        )
-        nx.draw_networkx_labels(
-            G, pos, {k: color_to_atom[colors[i]] for k in node_filter}
-        )
+    for label, nodes in enumerate(label2nodes):
+        if nodes:  # Only draw if there are nodes with this label
+            color = colors[label]
+            nx.draw_networkx_nodes(G, pos, nodelist=nodes, node_color=color, node_size=300)
+            nx.draw_networkx_labels(G, pos, {k: color_to_atom[color] for k in nodes})
 
     nx.draw_networkx_edges(G, pos, width=2, edge_color="grey")
     plt.box(False)
@@ -380,19 +387,14 @@ def plot_molecule(data, adj=None, node_features=None, composite_plot=False):
 
 
 def convert_hin_labels(g):
-    new_dict = dict()
-    for n, x in dict(nx.get_node_attributes(g, "x")).items():
-        if x[0] == 1:
-            new_dict[n] = "D"
-        if x[1] == 1:
-            new_dict[n] = "P"
-        if x[2] == 1:
-            new_dict[n] = "A"
-        if x[3] == 1:
-            new_dict[n] = "N"
-        if x[4] == 1:
-            new_dict[n] = "Ego"
-    return new_dict
+    """Convert one-hot encoded node attributes to label strings."""
+    label_map = {0: "D", 1: "P", 2: "A", 3: "N", 4: "Ego"}
+    node_attrs = nx.get_node_attributes(g, "x")
+
+    return {
+        node: label_map[np.argmax(attrs)]
+        for node, attrs in node_attrs.items()
+    }
 
 
 def plot_etn(data, ax=None):
