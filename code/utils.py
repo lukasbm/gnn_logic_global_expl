@@ -44,7 +44,7 @@ class LocalExplanationsDataset(InMemoryDataset):
     def _create_data_object(self, i, adj, feature_type, belonging, y, task_y, precomputed_embeddings):
         """Create a single PyG Data object from adjacency matrix."""
         features = self._generate_features(adj, feature_type, precomputed_embeddings, i)
-        G = nx.from_numpy_matrix(adj)
+        G = nx.from_numpy_array(adj)
         t = from_networkx(G)
 
         return Data(
@@ -76,7 +76,7 @@ class LocalExplanationsDataset(InMemoryDataset):
 
     def _compute_weight_sum_features(self, adj):
         """Sum edge weights for each node."""
-        G = nx.from_numpy_matrix(adj)
+        G = nx.from_numpy_array(adj)
         weights = nx.get_edge_attributes(G, "weight")
 
         # Use degree with weights instead of manual loop
@@ -91,7 +91,7 @@ class LocalExplanationsDataset(InMemoryDataset):
 
     def _compute_graph_features(self, adj):
         """Compute structural graph features for each node."""
-        G = nx.from_numpy_matrix(adj)
+        G = nx.from_numpy_array(adj)
         num_nodes = len(G.nodes())
         features = torch.zeros((num_nodes, 5))
 

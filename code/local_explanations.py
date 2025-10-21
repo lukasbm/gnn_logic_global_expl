@@ -113,19 +113,14 @@ def label_explanation(G, house, grid, wheel, return_raw=False):
 
 
 def label_explanations(adjs, num_graphs):
+    """Label a list of adjacency matrices with their matched patterns."""
     classes = []
     classes_names = [
-        "house",
-        "grid",
-        "wheel",
-        "ba",
-        "house+grid",
-        "house+wheel",
-        "wheel+grid",
-        "all",
+        "house", "grid", "wheel", "ba",
+        "house+grid", "house+wheel", "wheel+grid", "all"
     ]
     for k in range(num_graphs):
-        G = nx.from_numpy_matrix(adjs[k])
+        G = nx.from_numpy_array(adjs[k])
         c = label_explanation(G, house, grid, wheel)
         classes.append(c)
     classes = np.array(classes)
@@ -133,37 +128,36 @@ def label_explanations(adjs, num_graphs):
 
 
 def evaluate_cutting(ori_adjs, adjs):
-    num_shapes = 0
-    for i, adj in enumerate(ori_adjs):
-        G = nx.from_numpy_matrix(adj)
+    """Evaluate how well the cutting preserves patterns."""
+    # Count original patterns
+    num_shapes = sum(
+        1
+        for adj in ori_adjs
+        for pattern in [house, grid, wheel]
+        if len(list(isomorphism.GraphMatcher(nx.from_numpy_array(adj), pattern).subgraph_isomorphisms_iter())) > 0
+    )
 
-        # count original patterns
-        for pattern in [house, grid, wheel]:
-            GM = isomorphism.GraphMatcher(G, pattern)
-            match = list(GM.subgraph_isomorphisms_iter())
-            if len(match) > 0:
-                num_shapes += 1
-
+    # Count preserved patterns
     num_preserved = 0
     num_multipleshapes = 0
-    for i, adj in enumerate(adjs):
-        G = nx.from_numpy_matrix(adj)
+    for adj in adjs:
+        G = nx.from_numpy_array(adj)
         for cc in nx.connected_components(G):
             if len(cc) > 2:
                 G1 = G.subgraph(cc)
                 pattern_found = False
                 for pattern in [house, grid, wheel]:
                     GM = isomorphism.GraphMatcher(G1, pattern)
-                    match = list(GM.subgraph_isomorphisms_iter())
-                    if len(match) > 0:
+                    if len(list(GM.subgraph_isomorphisms_iter())) > 0:
                         if pattern_found:
                             num_multipleshapes += 1
                         num_preserved += 1
                         pattern_found = True
-    print(
-        f"Num shapes: {num_shapes}, Num Preserved: {num_preserved}, Ratio: {round(num_preserved / num_shapes, 3)}, Num Multipleshapes: {num_multipleshapes}"
-    )
-    return round(num_preserved / num_shapes, 3)
+
+    ratio = round(num_preserved / num_shapes, 3) if num_shapes > 0 else 0.0
+    print(f"Num shapes: {num_shapes}, Num Preserved: {num_preserved}, "
+          f"Ratio: {ratio}, Num Multipleshapes: {num_multipleshapes}")
+    return ratio
 
 
 ##
@@ -181,7 +175,7 @@ def _process_file(file_path, class_label, house, grid, wheel, remove_mix, min_nu
     masked = copy.deepcopy(adj)
     masked[masked <= cut] = 0
     masked[masked > cut] = 1
-    G = nx.from_numpy_matrix(masked)
+    G = nx.from_numpy_array(masked)
 
     # Extract graph-level patterns
     graph_labels = label_explanation(g, house, grid, wheel, return_raw=True)
@@ -203,7 +197,7 @@ def _process_file(file_path, class_label, house, grid, wheel, remove_mix, min_nu
                 return None  # Signal to skip this file
 
             components.append({
-                'adj': nx.to_numpy_matrix(G1),
+                'adj': nx.to_numpy_array(G1),
                 'edge_weights': nx.get_edge_attributes(G1, "weight"),
                 'label': assign_class(cc_lbl),
                 'cc_label': cc_lbl
@@ -315,7 +309,7 @@ def _process_mutagenicity_file(file_path, features_path, class_label, manual_cut
     masked = copy.deepcopy(adj)
     masked[masked < cut] = 0
     masked[masked >= cut] = 1
-    G = nx.from_numpy_matrix(masked)
+    G = nx.from_numpy_array(masked)
 
     connected_components = list(nx.connected_components(G))
 
@@ -358,7 +352,7 @@ def _process_mutagenicity_file(file_path, features_path, class_label, manual_cut
             continue
 
         components.append({
-            'adj': nx.to_numpy_matrix(G1),
+            'adj': nx.to_numpy_array(G1),
             'edge_weights': nx.get_edge_attributes(G1, "weight"),
             'embeddings': to_keep,
             'nodes_kept': nodes_to_keep,

@@ -102,20 +102,27 @@ class GLGExplainer(torch.nn.Module):
                 raise NotImplementedError("num_classes implemented <= 3")
 
     def get_concept_vector(self, loader, return_raw=False):
+        """Extract concept vectors from data loader."""
+        # Initialize collectors
         le_embeddings = torch.tensor([], device=self.device)
         new_belonging = torch.tensor([], device=self.device, dtype=torch.long)
         y = torch.tensor([], device=self.device)
         le_classes = torch.tensor([], device=self.device)
         le_idxs = torch.tensor([], device=self.device)
+
+        # Process batches
         for data in loader:
             data = data.to(self.device)
-            le_idxs = torch.concat([le_idxs, data.le_id], dim=0)
             embs = self.le_model(data.x, data.edge_index, data.batch)
+
+            # Concatenate results
+            le_idxs = torch.concat([le_idxs, data.le_id], dim=0)
             le_embeddings = torch.concat([le_embeddings, embs], dim=0)
             new_belonging = torch.concat([new_belonging, data.graph_id], dim=0)
             le_classes = torch.concat([le_classes, data.y], dim=0)
             y = torch.concat([y, data.task_y], dim=0)
 
+        # Aggregate and compute concept vector
         y = scatter(y, new_belonging, dim=0, reduce="max")
         y = torch.nn.functional.one_hot(y.long()).float().to(self.device)
 
@@ -123,52 +130,49 @@ class GLGExplainer(torch.nn.Module):
             self.hyper["assign_func"], le_embeddings, self.prototype_vectors, temp=1
         )
         concept_vector = scatter(le_assignments, new_belonging, dim=0, reduce="max")
+
         if return_raw:
             return (
-                concept_vector,
-                le_embeddings,
-                le_assignments,
-                y,
-                le_classes.cpu(),
-                le_idxs,
-                new_belonging,
+                concept_vector, le_embeddings, le_assignments, y,
+                le_classes.cpu(), le_idxs, new_belonging
             )
         else:
             return concept_vector, le_embeddings
 
     def train_epoch(self, loader, train=True):
+        """Train or validate for one epoch."""
         if train:
             self.train()
         else:
             self.eval()
 
-        total_losses = {
-            k: torch.tensor(0.0, device=self.device) for k in self.losses_names
-        }
-        preds, trues = (
-            torch.tensor([], device=self.device),
-            torch.tensor([], device=self.device),
-        )
+        # Initialize metrics
+        total_losses = {k: torch.tensor(0.0, device=self.device) for k in self.losses_names}
+        preds = torch.tensor([], device=self.device)
+        trues = torch.tensor([], device=self.device)
         le_classes = torch.tensor([], device=self.device)
         total_prototype_assignements = torch.tensor([], device=self.device)
 
+        # Process batches
         for data in loader:
             self.optimizer.zero_grad()
             data = data.to(self.device)
-            le_embeddings = self.le_model(data.x, data.edge_index, data.batch)
 
+            # Get embeddings and normalize belonging
+            le_embeddings = self.le_model(data.x, data.edge_index, data.batch)
             new_belonging = torch.tensor(
                 utils.normalize_belonging(data.graph_id),
                 dtype=torch.long,
                 device=self.device,
             )
-            y = scatter(data.task_y, new_belonging, dim=0, reduce="max")
-            y_train_1h = (
-                torch.nn.functional.one_hot(y.long(), num_classes=self.num_classes)
-                .float()
-                .to(self.device)
-            )
 
+            # Aggregate labels
+            y = scatter(data.task_y, new_belonging, dim=0, reduce="max")
+            y_train_1h = torch.nn.functional.one_hot(
+                y.long(), num_classes=self.num_classes
+            ).float().to(self.device)
+
+            # Compute prototype assignments and concept vector
             prototype_assignements = utils.prototype_assignement(
                 self.hyper["assign_func"], le_embeddings, self.prototype_vectors, temp=1
             )
@@ -180,13 +184,10 @@ class GLGExplainer(torch.nn.Module):
                 prototype_assignements, new_belonging, dim=0, reduce="max"
             )
 
+            # Compute losses and predictions
             loss, y_pred = self.compute_losses(
-                le_embeddings,
-                prototype_assignements,
-                total_losses,
-                concept_vector,
-                y_train_1h,
-                data.y,
+                le_embeddings, prototype_assignements, total_losses,
+                concept_vector, y_train_1h, data.y
             )
             preds = torch.cat([preds, y_pred], dim=0)
             trues = torch.cat([trues, y_train_1h], dim=0)
@@ -198,6 +199,18 @@ class GLGExplainer(torch.nn.Module):
                 loss.backward()
                 self.optimizer.step()
 
+        # Compute metrics
+        metrics = self._compute_epoch_metrics(
+            total_losses, trues, preds, total_prototype_assignements,
+            le_classes, prototype_assignements, concept_vector, loader, train
+        )
+        return metrics
+
+    def _compute_epoch_metrics(self, total_losses, trues, preds,
+                                total_prototype_assignements, le_classes,
+                                prototype_assignements, concept_vector, loader, train):
+        """Compute and log metrics for the epoch."""
+        # Compute accuracy metrics
         if self.hyper["debug_prototypes"]:
             acc_per_class = 0
             acc_overall = accuracy_score(trues.cpu(), preds.argmax(-1).cpu())
@@ -206,29 +219,29 @@ class GLGExplainer(torch.nn.Module):
                 trues.argmax(-1).cpu(), preds.argmax(-1).cpu()
             )
             acc_overall = (
-                    sum(trues[:, :].eq(preds[:, :] > 0).sum(1) == self.num_classes)
-                    / len(preds)
-            )  # it checks that the LEN predicted only one class. acc_per_class instead consider a sample correct even if the LEN fires both classes
+                sum(trues[:, :].eq(preds[:, :] > 0).sum(1) == self.num_classes) / len(preds)
+            )
 
+        # Compute cluster accuracy
         cluster_acc = utils.get_cluster_accuracy(
             total_prototype_assignements.argmax(1).detach().cpu().numpy(),
             le_classes.cpu(),
         )
 
+        # Build metrics dictionary
         metrics = {k: v.item() / len(loader) for k, v in total_losses.items()}
-        metrics["acc_per_class"] = acc_per_class
-        metrics["acc_overall"] = acc_overall
-        metrics["temperature"] = self.temp
-        metrics["cluster_acc_mean"] = np.mean(cluster_acc)
-        metrics["cluster_acc_std"] = np.std(cluster_acc)
-        metrics["concept_vector_entropy"] = (
-            utils.entropy_loss(prototype_assignements).detach().cpu()
-        )  # change to total_prototype_assignements for the full information (more expensive)
-        metrics["prototype_assignements"] = wandb.Histogram(
-            prototype_assignements.detach().cpu()
-        )
-        metrics["concept_vector"] = wandb.Histogram(concept_vector.detach().cpu())
+        metrics.update({
+            "acc_per_class": acc_per_class,
+            "acc_overall": acc_overall,
+            "temperature": self.temp,
+            "cluster_acc_mean": np.mean(cluster_acc),
+            "cluster_acc_std": np.std(cluster_acc),
+            "concept_vector_entropy": utils.entropy_loss(prototype_assignements).detach().cpu(),
+            "prototype_assignements": wandb.Histogram(prototype_assignements.detach().cpu()),
+            "concept_vector": wandb.Histogram(concept_vector.detach().cpu()),
+        })
 
+        # Log metrics
         if self.hyper["log_wandb"]:
             k = "train" if train else "val"
             self.log({k: metrics})
@@ -237,6 +250,7 @@ class GLGExplainer(torch.nn.Module):
                 self.train_metrics.append(metrics)
             else:
                 self.val_metrics.append(metrics)
+
         return metrics
 
     def debug_prototypes(self, le_embeddings, prototype_assignements, y):
