@@ -5,21 +5,16 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import torch_explain as te
-import wandb
 from scipy.stats import hmean
 from sklearn.decomposition import PCA
 from sklearn.metrics import accuracy_score
 from torch_explain.logic.metrics import test_explanation, test_explanations
 from torch_explain.logic.nn import entropy
 from torch_geometric.nn import (
-    SAGEConv,
-    GCNConv,
     global_mean_pool,
     global_add_pool,
     global_max_pool,
     GINConv,
-    GATv2Conv,
-    GraphConv,
 )
 from torch_scatter import scatter
 
@@ -48,7 +43,6 @@ class GLGExplainer(torch.nn.Module):
     ):
         super().__init__()
 
-        self.run = None
         self.le_model = le_model  # Local Explanation Embedder
         self.len_model = len_model  # Logic Explainer Network
 
@@ -60,12 +54,8 @@ class GLGExplainer(torch.nn.Module):
             requires_grad=True,
         )
 
-        (
-            self.train_metrics,
-            self.val_metrics,
-            self.train_logic_metrics,
-            self.val_logic_metrics,
-        ) = [], [], [], []
+        self.train_metrics = []
+        self.val_metrics = []
         self.device = device
         self.hyper = hyper_params
         self.classes_names = classes_names
@@ -231,8 +221,8 @@ class GLGExplainer(torch.nn.Module):
         return metrics
 
     def _compute_epoch_metrics(self, total_losses, trues, preds,
-                                total_prototype_assignements, le_classes,
-                                prototype_assignements, concept_vector, loader, train):
+                               total_prototype_assignements, le_classes,
+                               prototype_assignements, concept_vector, loader, train):
         """
         Compute and log metrics for the epoch.
 
@@ -268,19 +258,13 @@ class GLGExplainer(torch.nn.Module):
             "cluster_acc_mean": np.mean(cluster_acc),
             "cluster_acc_std": np.std(cluster_acc),
             "concept_vector_entropy": utils.entropy_loss(prototype_assignements).detach().cpu(),
-            "prototype_assignements": wandb.Histogram(prototype_assignements.detach().cpu()),
-            "concept_vector": wandb.Histogram(concept_vector.detach().cpu()),
         })
 
         # Log metrics
-        if self.hyper["log_wandb"]:
-            k = "train" if train else "val"
-            self.log({k: metrics})
+        if train:
+            self.train_metrics.append(metrics)
         else:
-            if train:
-                self.train_metrics.append(metrics)
-            else:
-                self.val_metrics.append(metrics)
+            self.val_metrics.append(metrics)
 
         return metrics
 
@@ -295,14 +279,14 @@ class GLGExplainer(torch.nn.Module):
 
         sample_prototype_distance = (
                 torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
-        )  # num_sample x num_prototypes
+        )
         min_prototype_sample_distance = sample_prototype_distance.T.min(-1).values
         avg_prototype_sample_distance = torch.mean(min_prototype_sample_distance)
         r1_loss = self.hyper["coeff_r1"] * avg_prototype_sample_distance
 
         min_sample_prototype_distance = sample_prototype_distance.min(-1).values
         avg_sample_prototype_distance = torch.mean(min_sample_prototype_distance)
-        r2_loss = self.hyper["coeff_r2"] * avg_sample_prototype_distance
+        r2_loss = self.hyper["coeff_r2"] * avg_prototype_sample_distance
 
         loss = debug_loss + r1_loss + r2_loss
         loss.backward()
@@ -313,89 +297,50 @@ class GLGExplainer(torch.nn.Module):
             self,
             train_loader,
             val_loader,
-            name_wandb="",
-            config_wandb=None,
-            save_metrics=True,
             plot=False,
     ):
         """
-        Main training loop with early stopping and checkpointing.
+        Main training loop with early stopping.
         """
-        if self.hyper["log_wandb"]:
-            self.run = wandb.init(
-                project=config_wandb["project_name"],
-                name=name_wandb,
-                entity=config_wandb["entity_name"],
-                reinit=config_wandb["reinit"],
-                save_code=config_wandb["save_code"],
-                config=self.hyper,
-            )
-            wandb.watch(self.le_model)
-            wandb.watch(self.len_model)
-
         if plot:
             self.inspect(train_loader)
 
         start_time = time.time()
         best_val_loss = np.inf
+        best_epoch = 0
+
         for epoch in range(1, self.hyper["num_epochs"]):
             train_metrics = self.train_epoch(train_loader)
             val_metrics = self.train_epoch(val_loader, train=False)
 
             if epoch % 20 == 0:
-                self.inspect(train_loader, self.hyper["log_wandb"], plot=plot)
-                self.inspect(
-                    val_loader, log_wandb=False, plot=False, is_train_set=False
-                )
+                self.inspect(train_loader, plot=plot)
+                self.inspect(val_loader, plot=False, is_train_set=False)
 
-            self.temp -= (self.hyper["ts"] - self.hyper["te"]) / self.hyper[
-                "num_epochs"
-            ]
-            if self.hyper["log_wandb"] and self.hyper["log_models"]:
-                torch.save(self.state_dict(), f"{wandb.run.dir}/epoch_{epoch}.pt")
-            if val_metrics["loss"] < best_val_loss and self.hyper["log_models"]:
+            # Anneal temperature
+            self.temp -= (self.hyper["ts"] - self.hyper["te"]) / self.hyper["num_epochs"]
+
+            # Track best model
+            if val_metrics["loss"] < best_val_loss:
                 best_val_loss = val_metrics["loss"]
-                torch.save(
-                    self.state_dict(),
-                    f"../trained_models/best_so_far/best_so_far_{self.dataset_name}_epoch_{epoch}.pt",
-                )
+                best_epoch = epoch
 
             print(
-                f"{epoch:3d}: Loss: {train_metrics['loss']:.5f}, LEN: {train_metrics['len_loss']:2f}, Acc: {train_metrics['acc_overall']:.2f}, V. Acc: {val_metrics['acc_overall']:.2f}, V. Loss: {val_metrics['loss']:.5f}, V. LEN {val_metrics['len_loss']:.3f}"
+                f"{epoch:3d}: Loss: {train_metrics['loss']:.5f}, LEN: {train_metrics['len_loss']:2f}, "
+                f"Acc: {train_metrics['acc_overall']:.2f}, V. Acc: {val_metrics['acc_overall']:.2f}, "
+                f"V. Loss: {val_metrics['loss']:.5f}, V. LEN {val_metrics['len_loss']:.3f}"
             )
 
             if self.early_stopping.on_epoch_end(epoch, val_metrics["loss"]):
                 print("Early Stopping")
-                print(f"Loading model at epoch {self.early_stopping.best_epoch}")
-                if self.hyper["log_models"]:
-                    self.load_state_dict(
-                        torch.load(
-                            f"../trained_models/best_so_far/best_so_far_{self.dataset_name}_epoch_{self.early_stopping.best_epoch}.pt"
-                        )
-                    )
-                else:
-                    print("Model not loaded")
+                print(f"Best epoch was: {best_epoch}")
                 break
-        print(f"Best epoch: {self.early_stopping.best_epoch}")
-        print(f"Trained lasted for {round(time.time() - start_time)} seconds")
 
-        if self.hyper["log_wandb"]:
-            if self.hyper["log_models"]:
-                wandb.save(f"{wandb.run.dir}/epoch_*.pt")
-            self.run.finish()
-
-        # if save_metrics:
-        #     with open(f'../logs/ablation/num_proto/{self.dataset_name}/{self.hyper["num_prototypes"]}_train_metrics.pkl', 'wb') as handle:
-        #         pickle.dump(self.train_metrics, handle)
-        #     with open(f'../logs/ablation/num_proto/{self.dataset_name}/{self.hyper["num_prototypes"]}_val_metrics.pkl', 'wb') as handle:
-        #         pickle.dump(self.val_metrics, handle)
-        #     with open(f'../logs/ablation/num_proto/{self.dataset_name}/{self.hyper["num_prototypes"]}_train_logic_metrics.pkl', 'wb') as handle:
-        #         pickle.dump(self.train_logic_metrics, handle)
-        #     with open(f'../logs/ablation/num_proto/{self.dataset_name}/{self.hyper["num_prototypes"]}_val_logic_metrics.pkl', 'wb') as handle:
-        #         pickle.dump(self.val_logic_metrics, handle)
+        print(f"Best epoch: {best_epoch}")
+        print(f"Training lasted for {round(time.time() - start_time)} seconds")
         return
 
-    def inspect(self, loader, log_wandb=False, plot=True, is_train_set=False):
+    def inspect(self, loader, plot=True, is_train_set=False):
         """
         Inspect learned prototypes and extract logic formulas.
 
@@ -421,13 +366,13 @@ class GLGExplainer(torch.nn.Module):
             emb = emb.detach().cpu().numpy()
             concept_predictions = concepts_assignement.argmax(1).cpu().numpy()
 
-            if plot:  # plot embedding
+            if plot:
                 pca = PCA(n_components=2, random_state=42)
                 emb2d = (
                     emb
                     if self.prototype_vectors.shape[1] == 2
                     else pca.fit_transform(emb)
-                )  # emb
+                )
                 fig = plt.figure(figsize=(17, 4))
                 plt.subplot(1, 2, 1)
                 plt.title("local explanations embeddings", size=23)
@@ -462,30 +407,13 @@ class GLGExplainer(torch.nn.Module):
                     )
                 plt.legend(prop={"size": 17})
 
-                # plt.subplot(1,3,3)
-                # plt.title("predictions")
-                # idx_belonging_correct = y_train_1h[:, :].eq(y_pred[:, :] > 0).sum(1) == 2 #y_pred.argmax(1) == y_train_1h.argmax(1)
-                # idx_belonging_wrong   = y_train_1h[:, :].eq(y_pred[:, :] > 0).sum(1) != 2
-                # colors = []
-                # for idx in range(emb2d.shape[0]):
-                #     if idx_belonging_correct[belonging[idx]]:
-                #         colors.append("blue")
-                #     elif idx_belonging_wrong[belonging[idx]]:
-                #         colors.append("red")
-                # plt.scatter(emb2d[:, 0], emb2d[:, 1], c=colors)
-                # patches = [mpatches.Patch(color='blue', label='correct'), mpatches.Patch(color='red', label='wrong')]
-                # plt.legend(handles=patches)
-
-                if log_wandb and self.hyper["log_images"]:
-                    wandb.log({"plots": wandb.Image(plt)})
                 if self.prototype_vectors.shape[1] > 2:
                     print(pca.explained_variance_ratio_)
                 fig.supxlabel("principal comp. 1", size=20)
                 fig.supylabel("principal comp. 2", size=20)
-                # plt.savefig("embedding_bamultishapesmc.pdf")
                 plt.show()
 
-            # log stats
+            # Extract logic formulas
             if isinstance(self.len_model[0], te.nn.logic.EntropyLinear) and plot:
                 print("Alpha norms:")
                 print(self.len_model[0].alpha_norm)
@@ -493,6 +421,7 @@ class GLGExplainer(torch.nn.Module):
             self.len_model.to("cpu")
             x_train = x_train.detach().cpu()
             y_train_1h = y_train_1h.cpu()
+
             explanation0, explanation_raw = entropy.explain_class(
                 self.len_model,
                 x_train,
@@ -608,37 +537,12 @@ class GLGExplainer(torch.nn.Module):
 
             if plot:
                 print("Accuracy as classifier: ", round(accuracy, 4))
-            if plot:
                 print(
                     "LEN fidelity: ",
-                    sum(
-                        y_train_1h[:, :].eq(y_pred[:, :] > 0).sum(1) == self.num_classes
-                    )
-                    / len(y_pred),
+                    sum(y_train_1h[:, :].eq(y_pred[:, :] > 0).sum(1) == self.num_classes) / len(y_pred),
                 )
 
             print()
-            if log_wandb:
-                self.log({"train": {"logic_acc": logic_acc, "logic_acc_clf": accuracy}})
-            else:
-                if is_train_set:
-                    self.train_logic_metrics.append(
-                        {
-                            "logic_acc": logic_acc,
-                            "logic_acc_clf": accuracy,
-                            "concept_purity": np.mean(cluster_accs),
-                            "concept_purity_std": np.std(cluster_accs),
-                        }
-                    )
-                else:
-                    self.val_logic_metrics.append(
-                        {
-                            "logic_acc": logic_acc,
-                            "logic_acc_clf": accuracy,
-                            "concept_purity": np.mean(cluster_accs),
-                            "concept_purity_std": np.std(cluster_accs),
-                        }
-                    )
         self.len_model.to(self.device)
 
     def compute_losses(
@@ -707,9 +611,7 @@ class GLGExplainer(torch.nn.Module):
 
         # Logic loss: entropy-based regularization from EntropyLinear layer
         if self.hyper["coeff_logic_loss"] > 0:
-            logic_loss = self.hyper[
-                             "coeff_logic_loss"
-                         ] * te.nn.functional.entropy_logic_loss(self.len_model)
+            logic_loss = self.hyper["coeff_logic_loss"] * te.nn.functional.entropy_logic_loss(self.len_model)
             total_losses["logic_loss"] += logic_loss.detach()
         else:
             logic_loss = torch.tensor(0.0, device=self.device)
@@ -779,9 +681,6 @@ class GLGExplainer(torch.nn.Module):
         total_losses["loss"] += loss.detach()
         return loss, y_pred
 
-    def log(self, msg):
-        wandb.log(msg)
-
     def eval(self):
         self.le_model.eval()
         self.len_model.eval()
@@ -808,69 +707,21 @@ class LEEmbedder(torch.nn.Module):
     ):
         super().__init__()
 
-        if backbone == "GIN":
-            nns = torch.nn.ModuleList(
-                [
-                    torch.nn.Sequential(
-                        torch.nn.Linear(
-                            num_features if i == 0 else num_gnn_hidden, num_gnn_hidden
-                        ),
-                        torch.nn.LeakyReLU(),
-                        torch.nn.Dropout(dropout),
-                    )
-                    for i in range(num_layers)
-                ]
-            )
-            self.convs = torch.nn.ModuleList(
-                [GINConv(nns[i], train_eps=False) for i in range(num_layers)]
-            )
-        elif backbone == "GAT":
-            self.convs = torch.nn.ModuleList(
-                [
-                    GATv2Conv(
-                        num_features if i == 0 else num_gnn_hidden,
-                        int(num_gnn_hidden / 4),
-                        heads=4,
-                    )
-                    for i in range(num_layers)
-                ]
-            )
-        elif backbone == "SAGE":
-            self.convs = torch.nn.ModuleList(
-                [
-                    SAGEConv(num_features if i == 0 else num_gnn_hidden, num_gnn_hidden)
-                    for i in range(num_layers)
-                ]
-            )
-        elif backbone == "SAGE_sum":
-            self.convs = torch.nn.ModuleList(
-                [
-                    SAGEConv(
-                        num_features if i == 0 else num_gnn_hidden,
-                        num_gnn_hidden,
-                        aggr="add",
-                    )
-                    for i in range(num_layers)
-                ]
-            )
-        elif backbone == "GCN":
-            self.convs = torch.nn.ModuleList(
-                [
-                    GCNConv(num_features if i == 0 else num_gnn_hidden, num_gnn_hidden)
-                    for i in range(num_layers)
-                ]
-            )
-        elif backbone == "GraphConv":
-            self.convs = torch.nn.ModuleList(
-                [
-                    GraphConv(
+        nns = torch.nn.ModuleList(
+            [
+                torch.nn.Sequential(
+                    torch.nn.Linear(
                         num_features if i == 0 else num_gnn_hidden, num_gnn_hidden
-                    )
-                    for i in range(num_layers)
-                ]
-            )
-        else:
-            raise ValueError("Backbone not available")
+                    ),
+                    torch.nn.LeakyReLU(),
+                    torch.nn.Dropout(dropout),
+                )
+                for i in range(num_layers)
+            ]
+        )
+        self.convs = torch.nn.ModuleList(
+            [GINConv(nns[i], train_eps=False) for i in range(num_layers)]
+        )
 
         self.proj = torch.nn.Linear(num_gnn_hidden * 3, num_hidden)
         self.num_layers = num_layers
@@ -907,6 +758,7 @@ class LEEmbedder(torch.nn.Module):
 
 
 def LEN(input_shape, temperature, n_classes=2, remove_attention=False):
+    """Logic Explainer Network - combines prototypes into predictions."""
     layers = [
         te.nn.EntropyLinear(
             input_shape,
