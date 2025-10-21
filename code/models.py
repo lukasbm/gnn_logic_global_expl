@@ -29,6 +29,11 @@ import utils
 class GLGExplainer(torch.nn.Module):
     """
     Implementation of GLGExplainer (https://arxiv.org/abs/2210.07147)
+
+    GLGExplainer learns to explain graph classifications by:
+    1. Embedding local explanations (LE) into a latent space
+    2. Assigning embeddings to learned prototypes
+    3. Using a Logic Explainer Network (LEN) to combine prototypes into predictions
     """
 
     def __init__(
@@ -44,9 +49,10 @@ class GLGExplainer(torch.nn.Module):
         super().__init__()
 
         self.run = None
-        self.le_model = le_model
-        self.len_model = len_model
+        self.le_model = le_model  # Local Explanation Embedder
+        self.len_model = len_model  # Logic Explainer Network
 
+        # Learnable prototype vectors in the embedding space
         self.prototype_vectors = torch.nn.Parameter(
             torch.rand(
                 (hyper_params["num_prototypes"], hyper_params["dim_prototypes"])
@@ -65,9 +71,11 @@ class GLGExplainer(torch.nn.Module):
         self.classes_names = classes_names
         self.num_classes = num_classes
         self.dataset_name = dataset_name
-        self.temp = hyper_params["ts"]
+        self.temp = hyper_params["ts"]  # Temperature for prototype assignment
         self.assign_func = hyper_params["assign_func"]
         self.early_stopping = utils.EarlyStopping(min_delta=0, patience=100)
+
+        # Track all loss components
         self.losses_names = [
             "loss",
             "prototype_distance_loss",
@@ -81,6 +89,7 @@ class GLGExplainer(torch.nn.Module):
             "logic_loss",
         ]
 
+        # Set up optimizer with different learning rates for each component
         self.optimizer = torch.optim.Adam(
             le_model.parameters(), lr=self.hyper["le_emb_lr"]
         )
@@ -91,6 +100,7 @@ class GLGExplainer(torch.nn.Module):
             {"params": self.prototype_vectors, "lr": self.hyper["proto_lr"]}
         )
 
+        # Select appropriate loss function
         if hyper_params["focal_loss"]:
             self.loss_len = utils.focal_loss
         else:
@@ -102,7 +112,12 @@ class GLGExplainer(torch.nn.Module):
                 raise NotImplementedError("num_classes implemented <= 3")
 
     def get_concept_vector(self, loader, return_raw=False):
-        """Extract concept vectors from data loader."""
+        """
+        Extract concept vectors from data loader.
+
+        Concept vector: for each graph, shows which prototypes are activated
+        by aggregating prototype assignments across all local explanations.
+        """
         # Initialize collectors
         le_embeddings = torch.tensor([], device=self.device)
         new_belonging = torch.tensor([], device=self.device, dtype=torch.long)
@@ -140,7 +155,16 @@ class GLGExplainer(torch.nn.Module):
             return concept_vector, le_embeddings
 
     def train_epoch(self, loader, train=True):
-        """Train or validate for one epoch."""
+        """
+        Train or validate for one epoch.
+
+        Process:
+        1. Embed local explanations
+        2. Assign embeddings to prototypes
+        3. Aggregate to concept vectors per graph
+        4. Predict graph class using LEN
+        5. Compute losses and backpropagate
+        """
         if train:
             self.train()
         else:
@@ -209,7 +233,14 @@ class GLGExplainer(torch.nn.Module):
     def _compute_epoch_metrics(self, total_losses, trues, preds,
                                 total_prototype_assignements, le_classes,
                                 prototype_assignements, concept_vector, loader, train):
-        """Compute and log metrics for the epoch."""
+        """
+        Compute and log metrics for the epoch.
+
+        Metrics include:
+        - Classification accuracy (per-class and overall)
+        - Cluster purity (how well prototypes correspond to true concepts)
+        - Entropy measures
+        """
         # Compute accuracy metrics
         if self.hyper["debug_prototypes"]:
             acc_per_class = 0
@@ -219,7 +250,7 @@ class GLGExplainer(torch.nn.Module):
                 trues.argmax(-1).cpu(), preds.argmax(-1).cpu()
             )
             acc_overall = (
-                sum(trues[:, :].eq(preds[:, :] > 0).sum(1) == self.num_classes) / len(preds)
+                    sum(trues[:, :].eq(preds[:, :] > 0).sum(1) == self.num_classes) / len(preds)
             )
 
         # Compute cluster accuracy
@@ -254,6 +285,12 @@ class GLGExplainer(torch.nn.Module):
         return metrics
 
     def debug_prototypes(self, le_embeddings, prototype_assignements, y):
+        """
+        Debug mode: directly classify embeddings to prototypes.
+
+        Useful for checking if prototype learning is working correctly
+        before adding the LEN layer.
+        """
         debug_loss = 1 * F.cross_entropy(prototype_assignements, y)
 
         sample_prototype_distance = (
@@ -281,6 +318,9 @@ class GLGExplainer(torch.nn.Module):
             save_metrics=True,
             plot=False,
     ):
+        """
+        Main training loop with early stopping and checkpointing.
+        """
         if self.hyper["log_wandb"]:
             self.run = wandb.init(
                 project=config_wandb["project_name"],
@@ -356,6 +396,14 @@ class GLGExplainer(torch.nn.Module):
         return
 
     def inspect(self, loader, log_wandb=False, plot=True, is_train_set=False):
+        """
+        Inspect learned prototypes and extract logic formulas.
+
+        Visualizes:
+        - Embedding space with prototypes
+        - Prototype assignments
+        - Extracted logic formulas for each class
+        """
         self.eval()
 
         with torch.no_grad():
@@ -602,7 +650,20 @@ class GLGExplainer(torch.nn.Module):
             y_train_1h,
             le_y,
     ):
-        # debug of prototypes: do direct classification on prototypes
+        """
+        Compute all loss components.
+
+        Losses:
+        - len_loss: Classification loss
+        - r1_loss: Pull prototypes close to at least one sample
+        - r2_loss: Pull samples close to at least one prototype
+        - logic_loss: Entropy regularization for interpretability
+        - prototype_distance_loss: Push prototypes apart
+        - div_loss: Minimize cosine similarity between prototypes
+        - concept_entropy_loss: Encourage decisive prototype assignments
+        - distribution_entropy_loss: Encourage balanced prototype usage
+        """
+        # Debug mode: skip LEN and directly classify prototypes
         if self.hyper["debug_prototypes"]:
             loss, r1_loss, r2_loss, debug_loss = self.debug_prototypes(
                 le_embeddings, prototype_assignements, le_y
@@ -611,24 +672,20 @@ class GLGExplainer(torch.nn.Module):
             total_losses["r1_loss"] += r1_loss.detach()
             total_losses["r2_loss"] += r2_loss.detach()
             total_losses["debug_loss"] += debug_loss.detach()
-            # preds = torch.cat([preds, prototype_assignements], dim=0)
-            # trues = torch.cat([trues, le_y], dim=0)
             return None, prototype_assignements
 
-        # LEN clf. loss
+        # Main classification loss through LEN
         y_pred = self.len_model(concept_vector).squeeze(-1)
-        # preds = torch.cat([preds, y_pred], dim=0)
-        # trues = torch.cat([trues, y_train_1h], dim=0)
         len_loss = 0.5 * self.loss_len(
             y_pred, y_train_1h, self.hyper["focal_gamma"], self.hyper["focal_alpha"]
         )
         total_losses["len_loss"] += len_loss.detach()
 
-        # R1 loss: push each prototype to be close to at least one example
+        # R1 loss: ensure each prototype is close to at least one example
         if self.hyper["coeff_r1"] > 0:
             sample_prototype_distance = (
                     torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
-            )  # num_sample x num_prototypes
+            )
             min_prototype_sample_distance = sample_prototype_distance.T.min(-1).values
             avg_prototype_sample_distance = torch.mean(min_prototype_sample_distance)
             r1_loss = self.hyper["coeff_r1"] * avg_prototype_sample_distance
@@ -636,7 +693,7 @@ class GLGExplainer(torch.nn.Module):
         else:
             r1_loss = torch.tensor(0.0, device=self.device)
 
-        # R2 loss: Push every example to be close to a sample
+        # R2 loss: ensure each example is close to at least one prototype
         if self.hyper["coeff_r2"] > 0:
             sample_prototype_distance = (
                     torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
@@ -648,7 +705,7 @@ class GLGExplainer(torch.nn.Module):
         else:
             r2_loss = torch.tensor(0.0, device=self.device)
 
-        # Logic loss defined by Entropy Layer
+        # Logic loss: entropy-based regularization from EntropyLinear layer
         if self.hyper["coeff_logic_loss"] > 0:
             logic_loss = self.hyper[
                              "coeff_logic_loss"
@@ -657,7 +714,7 @@ class GLGExplainer(torch.nn.Module):
         else:
             logic_loss = torch.tensor(0.0, device=self.device)
 
-        # Prototype distance: push away the different prototypes by maximizing the distance to the nearest prototype
+        # Prototype distance loss: push prototypes apart
         if self.hyper["coeff_pdist"] > 0:
             prototype_distances = torch.clip(
                 utils.pairwise_dist(self.prototype_vectors), max=0.5
@@ -670,7 +727,7 @@ class GLGExplainer(torch.nn.Module):
         else:
             prototype_distance_loss = torch.tensor(0.0, device=self.device)
 
-        # Div loss: from ProtGNN minimize the cosine similarity between prototypes with some margin
+        # Diversity loss: minimize cosine similarity between prototypes
         if self.hyper["coeff_divloss"] > 0:
             proto_norm = F.normalize(self.prototype_vectors, p=2, dim=1)
             cos_distances = (
@@ -686,7 +743,7 @@ class GLGExplainer(torch.nn.Module):
         else:
             div_loss = torch.tensor(0.0, device=self.device)
 
-        # 2 Entropy losses
+        # Concept entropy loss: encourage decisive assignments
         if self.hyper["coeff_ce"] > 0:
             concept_entropy_loss = self.hyper["coeff_ce"] * utils.entropy_loss(
                 prototype_assignements
@@ -695,6 +752,7 @@ class GLGExplainer(torch.nn.Module):
         else:
             concept_entropy_loss = torch.tensor(0.0, device=self.device)
 
+        # Distribution entropy loss: encourage balanced prototype usage
         if self.hyper["coeff_de"] > 0:
             distribution_entropy_loss = self.hyper["coeff_de"] * utils.entropy_loss(
                 torch.nn.functional.normalize(
@@ -707,6 +765,7 @@ class GLGExplainer(torch.nn.Module):
         else:
             distribution_entropy_loss = torch.tensor(0.0, device=self.device)
 
+        # Combine all losses
         loss = (
                 len_loss
                 + logic_loss

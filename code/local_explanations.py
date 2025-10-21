@@ -24,6 +24,7 @@ grid = nx.grid_2d_graph(3, 3)
 
 wheel = classic.wheel_graph(6)
 
+# Mutagenicity patterns for molecular structures
 pattern_no2 = nx.Graph()
 pattern_no2.add_nodes_from(
     [(0, {"atom_type": 1}), (1, {"atom_type": 4}), (2, {"atom_type": 1})]
@@ -36,16 +37,10 @@ pattern_nh2.add_nodes_from(
 )
 pattern_nh2.add_edges_from([(0, 1), (1, 2)])
 
-# define classes
+# Class name mappings for different datasets
 bamultishapes_classes_names = [
-    "house",
-    "grid",
-    "wheel",
-    "ba",
-    "house+grid",
-    "house+wheel",
-    "wheel+grid",
-    "all",
+    "house", "grid", "wheel", "ba",
+    "house+grid", "house+wheel", "wheel+grid", "all"
 ]
 mutag_classes_names = ["NO2", "Others"]
 priori_etn_classes_names = ["M", "N", "NA", "PAT", "NP", "MN", "MP", "OTHERS"]

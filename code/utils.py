@@ -12,7 +12,10 @@ from torch_geometric.utils import from_networkx, to_networkx
 
 class LocalExplanationsDataset(InMemoryDataset):
     """
-    PyG Dataset object containing all disconnected local explanations
+    PyG Dataset object containing all disconnected local explanations.
+
+    This dataset transforms adjacency matrices into PyG Data objects with
+    computed node features based on graph structure or pre-computed embeddings.
     """
 
     def __init__(
@@ -29,21 +32,28 @@ class LocalExplanationsDataset(InMemoryDataset):
             pre_filter=None,  # pre-filter function that takes in a Data object and returns a boolean value
     ):
         super().__init__(root, transform, pre_transform, pre_filter)
+
+        # Convert each adjacency matrix to a PyG Data object with computed features
         data_list = [
             self._create_data_object(i, adj, feature_type, belonging, y, task_y, precomputed_embeddings)
             for i, adj in enumerate(adjs)
         ]
 
+        # Apply optional filters and transforms
         if self.pre_filter is not None:
             data_list = [data for data in data_list if self.pre_filter(data)]
         if self.pre_transform is not None:
             data_list = [self.pre_transform(data) for data in data_list]
 
+        # Collate into a single batch for efficient processing
         self.data, self.slices = self.collate(data_list)
 
     def _create_data_object(self, i, adj, feature_type, belonging, y, task_y, precomputed_embeddings):
         """Create a single PyG Data object from adjacency matrix."""
+        # Generate node features based on selected feature type
         features = self._generate_features(adj, feature_type, precomputed_embeddings, i)
+
+        # Convert adjacency matrix to graph and extract edge information
         G = nx.from_numpy_array(adj)
         t = from_networkx(G)
 
@@ -52,8 +62,8 @@ class LocalExplanationsDataset(InMemoryDataset):
             edge_index=t.edge_index,
             edge_attr=torch.tensor(t.weight).reshape(-1, 1),
             num_nodes=adj.shape[0],
-            y=torch.tensor(int(y[i]), dtype=torch.long) if y is not None else None,
-            task_y=torch.tensor(int(task_y[belonging[i]]), dtype=torch.long) if y is not None else None,
+            y=torch.tensor(int(y[i]), dtype=torch.long) if y is not None else None,  # Local explanation type
+            task_y=torch.tensor(int(task_y[belonging[i]]), dtype=torch.long) if y is not None else None,  # Original graph class
             le_id=torch.tensor(i, dtype=torch.long),
             graph_id=belonging[i],
         )
@@ -61,15 +71,19 @@ class LocalExplanationsDataset(InMemoryDataset):
     def _generate_features(self, adj, feature_type, precomputed_embeddings, idx):
         """Generate node features based on the specified feature type."""
         if feature_type == "same":
+            # Use constant features for all nodes
             return torch.full((adj.shape[0], 5), 0.1)
 
         elif feature_type == "weights_sum":
+            # Sum of edge weights per node
             return self._compute_weight_sum_features(adj)
 
         elif feature_type == "features":
+            # Structural graph features (degree, centrality, etc.)
             return self._compute_graph_features(adj)
 
         elif feature_type == "embeddings":
+            # Use pre-computed embeddings
             return torch.tensor(precomputed_embeddings[idx])
 
         raise ValueError(f"Unknown feature_type: {feature_type}")
@@ -79,10 +93,9 @@ class LocalExplanationsDataset(InMemoryDataset):
         G = nx.from_numpy_array(adj)
         weights = nx.get_edge_attributes(G, "weight")
 
-        # Use degree with weights instead of manual loop
         features = torch.zeros(len(G.nodes()))
         for n in G.nodes():
-            # Sum weights of incident edges
+            # Sum weights of all incident edges
             features[n] = sum(
                 weights.get((n, p), weights.get((p, n), 0))
                 for p in G.neighbors(n)
@@ -95,18 +108,18 @@ class LocalExplanationsDataset(InMemoryDataset):
         num_nodes = len(G.nodes())
         features = torch.zeros((num_nodes, 5))
 
-        # Compute graph-level metrics once
+        # Compute graph-level metrics once (expensive operations)
         density = nx.density(G)
         clustering = nx.clustering(G)
         betweenness = nx.betweenness_centrality(G)
         closeness = nx.closeness_centrality(G)
 
-        # Compute average metrics
+        # Average metrics across all nodes
         avg_clustering = np.mean(list(clustering.values()))
         avg_betweenness = np.mean(list(betweenness.values()))
         avg_closeness = np.mean(list(closeness.values()))
 
-        # Assign features: [degree, density, avg_clustering, avg_betweenness, avg_closeness]
+        # Create feature vector: [degree, density, avg_clustering, avg_betweenness, avg_closeness]
         for n in G.nodes():
             features[n, 0] = G.degree[n]
             features[n, 1] = density
@@ -119,7 +132,10 @@ class LocalExplanationsDataset(InMemoryDataset):
 
 class GroupBatchSampler:
     """
-    A custom Torch sampler in order to sample in the same batch all disconnected local explanations belonging to the same input sample
+    Custom sampler that groups all local explanations belonging to the same input graph.
+
+    This ensures that disconnected components from the same original graph
+    are processed together in a single batch.
     """
 
     def __init__(self, num_input_graphs, drop_last, belonging):
@@ -190,6 +206,12 @@ def build_dataloader(dataset, belonging, num_input_graphs):
 
 
 def pairwise_dist(embeddings, squared=False):
+    """
+    Compute pairwise Euclidean distances between embeddings efficiently.
+
+    Uses the identity: ||a - b||^2 = ||a||^2 + ||b||^2 - 2<a,b>
+    to avoid explicit pairwise subtraction.
+    """
     dot_prod = embeddings.mm(embeddings.T)
     square_norm = dot_prod.diag()
     dist = (
@@ -217,7 +239,14 @@ def inverse(x):
 
 def prototype_assignement(assign_func, le_embeddings, prototype_vectors, temp):
     """
-    Convert the sample-prototype distance into a similarity metric/probability distribution
+    Convert sample-prototype distances into probability distributions.
+
+    Different assignment functions control how samples are assigned to prototypes:
+    - softmax*10: Normalized similarity with fixed temperature
+    - 1/x: Inverse distance
+    - sim: ProtoPNet-style log similarity
+    - gumbel: Differentiable sampling
+    - discrete: Hard assignment with straight-through estimator
     """
     if assign_func == "softmax*10":
         le_assignments = F.softmax(
@@ -292,7 +321,11 @@ def get_cluster_accuracy(concept_predictions, classes):
 
 
 def normalize_belonging(belonging):
-    """Normalize belonging IDs to consecutive integers."""
+    """
+    Normalize belonging IDs to consecutive integers starting from 0.
+
+    Example: [5, 5, 7, 7, 7, 12] -> [0, 0, 1, 1, 1, 2]
+    """
     if not belonging:
         return []
 
@@ -311,8 +344,10 @@ def normalize_belonging(belonging):
 
 def rewrite_formula_to_close(formula):
     """
-    Takes a formula written with open world assumption and converts to closed one, i.e,
-    remove every negated literal assuming that missing literals are by default negated
+    Convert open-world formula to closed-world assumption.
+
+    Removes negated literals, assuming missing literals are false by default.
+    Example: "(p0 & ~p1) | (p2 & ~p3)" -> "(p0) | (p2)"
     """
     clauses = []
     for clause in formula.split("|"):
@@ -340,15 +375,19 @@ def assemble_raw_explanations(explanations_raw):
 ##############################
 
 def plot_molecule(data, adj=None, node_features=None, composite_plot=False):
-    """Plot molecular graph with colored atoms."""
-    # Create graph
-    G = to_networkx(data) if adj is None else nx.from_numpy_matrix(adj)
+    """
+    Plot molecular graph with colored atoms.
 
-    # Get node labels
+    Each atom type (C, O, N, etc.) is represented by a different color.
+    """
+    # Create graph
+    G = to_networkx(data) if adj is None else nx.from_numpy_array(adj)
+
+    # Get node labels from features
     node_label = data.x.argmax(-1) if node_features is None else node_features.argmax(-1)
     max_label = node_label.max() + 1
 
-    # Color mapping for atoms
+    # Color mapping for common atoms in molecules
     colors = [
         "orange", "red", "lime", "green", "lightseagreen", "orchid",
         "darksalmon", "darkslategray", "gold", "bisque", "tan", "blue", "indigo", "navy"
@@ -359,21 +398,21 @@ def plot_molecule(data, adj=None, node_features=None, composite_plot=False):
         "gold": "P", "bisque": "I", "tan": "Na", "blue": "K", "indigo": "Li", "navy": "Ca"
     }
 
-    # Group nodes by label - use list comprehension instead of nested loops
+    # Group nodes by their label (atom type)
     label2nodes = [
         [i for i in G.nodes() if node_label[i] == label]
         for label in range(max_label)
     ]
 
-    # Clean graph if needed
+    # Clean graph by removing self-loops and isolated nodes
     if adj is not None and node_features is not None:
         G.remove_edges_from(nx.selfloop_edges(G))
         G.remove_nodes_from(list(nx.isolates(G)))
 
-    # Draw graph
+    # Draw graph with color-coded atom types
     pos = nx.kamada_kawai_layout(G)
     for label, nodes in enumerate(label2nodes):
-        if nodes:  # Only draw if there are nodes with this label
+        if nodes:
             color = colors[label]
             nx.draw_networkx_nodes(G, pos, nodelist=nodes, node_color=color, node_size=300)
             nx.draw_networkx_labels(G, pos, {k: color_to_atom[color] for k in nodes})
