@@ -98,6 +98,9 @@ def assign_class(pattern_matched):
 
 
 def label_explanation(G, house, grid, wheel, return_raw=False):
+    """
+    Given a graph G, check which patterns it contains (subgraph isomorphism) among house, grid, and wheel.
+    """
     pattern_matched = []
     for i, pattern in enumerate([house, grid, wheel]):
         GM = isomorphism.GraphMatcher(G, pattern)
@@ -177,7 +180,10 @@ def read_bamultishapes(
         manual_cut=None,
 ):
     base_path = base + f"{explainer}/{dataset}/{model}/"
+
+    # torch geometric style format?
     adjs, edge_weights, index_stopped = [], [], []
+
     # ori = original
     ori_adjs, ori_edge_weights, ori_classes, belonging, ori_predictions = (
         [],
@@ -199,13 +205,16 @@ def read_bamultishapes(
         0,
     )
 
+    # interpreting this method is worthless if i don't know what the explainer produced
+
     path = base_path + split + "/"
-    for c in ["1", "0"]:
+    for c in ["1", "0"]:  # binary class labels!
         for pp in os.listdir(path + c + "/"):
-            # load each file from a class
+            # load each file from a class (pickel file only contains a networkx graph)
             adj = np.load(path + c + "/" + pp, allow_pickle=True)
             g = nx.from_numpy_array(adj)
 
+            # determine a threshold to cut the adjacency matrix (explanation)
             cut = (
                 elbow_method(np.triu(adj).flatten(), index_stopped, min_num_include)
                 if manual_cut is None
@@ -215,14 +224,15 @@ def read_bamultishapes(
             masked[masked <= cut] = 0
             masked[masked > cut] = 1
             G = nx.from_numpy_matrix(masked)
+            # now G is the explanation graph after masking (undirected i guess)
 
             added = 0
+            # find the relevant patterns in the explanation
             graph_labels = label_explanation(g, house, grid, wheel, return_raw=True)
-            gnn_pred = int(pp.split("_")[0])
-            # if gnn_pred != int(c):
-            #    summary_predictions["wrong"].append(assign_class(graph_labels))
-            #    continue
+            gnn_pred = int(pp.split("_")[0])  # (predicted) class is in file name
             summary_predictions["correct"].append(assign_class(graph_labels))
+
+            # go over the connected components of the cut explanation graph
             total_cc_labels.append([])
             cc_labels = []
             for cc in nx.connected_components(G):
