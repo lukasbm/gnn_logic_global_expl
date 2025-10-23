@@ -118,6 +118,7 @@ class GLGExplainer(torch.nn.Module):
         # Process batches
         for data in loader:
             data = data.to(self.device)
+
             embs = self.le_model(data.x, data.edge_index, data.batch)
 
             # Concatenate results
@@ -144,6 +145,7 @@ class GLGExplainer(torch.nn.Module):
         else:
             return concept_vector, le_embeddings
 
+    # TODO: next important step to look at!
     def train_epoch(self, loader, train=True):
         """
         Train or validate for one epoch.
@@ -175,7 +177,7 @@ class GLGExplainer(torch.nn.Module):
             # Get embeddings and normalize belonging
             le_embeddings = self.le_model(data.x, data.edge_index, data.batch)
             new_belonging = torch.tensor(
-                utils.normalize_belonging(data.graph_id),
+                utils.normalize_belonging(data.graph_id),  # is only a list because we are in a batch
                 dtype=torch.long,
                 device=self.device,
             )
@@ -268,31 +270,6 @@ class GLGExplainer(torch.nn.Module):
 
         return metrics
 
-    def debug_prototypes(self, le_embeddings, prototype_assignements, y):
-        """
-        Debug mode: directly classify embeddings to prototypes.
-
-        Useful for checking if prototype learning is working correctly
-        before adding the LEN layer.
-        """
-        debug_loss = 1 * F.cross_entropy(prototype_assignements, y)
-
-        sample_prototype_distance = (
-                torch.cdist(le_embeddings, self.prototype_vectors, p=2) ** 2
-        )
-        min_prototype_sample_distance = sample_prototype_distance.T.min(-1).values
-        avg_prototype_sample_distance = torch.mean(min_prototype_sample_distance)
-        r1_loss = self.hyper["coeff_r1"] * avg_prototype_sample_distance
-
-        min_sample_prototype_distance = sample_prototype_distance.min(-1).values
-        avg_sample_prototype_distance = torch.mean(min_sample_prototype_distance)
-        r2_loss = self.hyper["coeff_r2"] * avg_prototype_sample_distance
-
-        loss = debug_loss + r1_loss + r2_loss
-        loss.backward()
-        self.optimizer.step()
-        return loss, r1_loss, r2_loss, debug_loss
-
     def iterate(
             self,
             train_loader,
@@ -340,7 +317,8 @@ class GLGExplainer(torch.nn.Module):
         print(f"Training lasted for {round(time.time() - start_time)} seconds")
         return
 
-    def inspect(self, loader, plot=True, is_train_set=False):
+    @torch.no_grad()
+    def inspect(self, loader, plot=True):
         """
         Inspect learned prototypes and extract logic formulas.
 
@@ -351,198 +329,197 @@ class GLGExplainer(torch.nn.Module):
         """
         self.eval()
 
-        with torch.no_grad():
-            (
-                x_train,
-                emb,
-                concepts_assignement,
-                y_train_1h,
-                le_classes,
-                le_idxs,
-                belonging,
-            ) = self.get_concept_vector(loader, return_raw=True)
-            y_pred = self.len_model(x_train).squeeze(-1).cpu()
+        (
+            x_train,
+            emb,
+            concepts_assignement,
+            y_train_1h,
+            le_classes,
+            le_idxs,
+            belonging,
+        ) = self.get_concept_vector(loader, return_raw=True)
+        y_pred = self.len_model(x_train).squeeze(-1).cpu()
 
-            emb = emb.detach().cpu().numpy()
-            concept_predictions = concepts_assignement.argmax(1).cpu().numpy()
+        emb = emb.detach().cpu().numpy()
+        concept_predictions = concepts_assignement.argmax(1).cpu().numpy()
 
-            if plot:
-                pca = PCA(n_components=2, random_state=42)
-                emb2d = (
-                    emb
-                    if self.prototype_vectors.shape[1] == 2
-                    else pca.fit_transform(emb)
+        if plot:
+            pca = PCA(n_components=2, random_state=42)
+            emb2d = (
+                emb
+                if self.prototype_vectors.shape[1] == 2
+                else pca.fit_transform(emb)
+            )
+            fig = plt.figure(figsize=(17, 4))
+            plt.subplot(1, 2, 1)
+            plt.title("local explanations embeddings", size=23)
+            print(np.unique(le_classes, return_counts=True))
+            for c in np.unique(le_classes):
+                plt.scatter(
+                    emb2d[le_classes == c, 0],
+                    emb2d[le_classes == c, 1],
+                    label=self.classes_names[int(c)],
+                    alpha=0.7,
                 )
-                fig = plt.figure(figsize=(17, 4))
-                plt.subplot(1, 2, 1)
-                plt.title("local explanations embeddings", size=23)
-                print(np.unique(le_classes, return_counts=True))
-                for c in np.unique(le_classes):
-                    plt.scatter(
-                        emb2d[le_classes == c, 0],
-                        emb2d[le_classes == c, 1],
-                        label=self.classes_names[int(c)],
-                        alpha=0.7,
-                    )
-                proto_2d = (
-                    self.prototype_vectors.cpu().numpy()
-                    if self.prototype_vectors.shape[1] == 2
-                    else pca.transform(self.prototype_vectors.cpu().numpy())
+            proto_2d = (
+                self.prototype_vectors.cpu().numpy()
+                if self.prototype_vectors.shape[1] == 2
+                else pca.transform(self.prototype_vectors.cpu().numpy())
+            )
+            plt.scatter(proto_2d[:, 0], proto_2d[:, 1], marker="x", s=60, c="black")
+            for i, txt in enumerate(range(proto_2d.shape[0])):
+                plt.annotate(
+                    "p" + str(i),
+                    (proto_2d[i, 0] + 0.01, proto_2d[i, 1] + 0.01),
+                    size=27,
                 )
-                plt.scatter(proto_2d[:, 0], proto_2d[:, 1], marker="x", s=60, c="black")
-                for i, txt in enumerate(range(proto_2d.shape[0])):
-                    plt.annotate(
-                        "p" + str(i),
-                        (proto_2d[i, 0] + 0.01, proto_2d[i, 1] + 0.01),
-                        size=27,
-                    )
-                plt.legend(bbox_to_anchor=(0.04, 1), prop={"size": 17})
-                plt.subplot(1, 2, 2)
-                plt.title("prototype assignments", size=23)
-                for c in range(self.prototype_vectors.shape[0]):
-                    plt.scatter(
-                        emb2d[concept_predictions == c, 0],
-                        emb2d[concept_predictions == c, 1],
-                        label="p" + str(c),
-                    )
-                plt.legend(prop={"size": 17})
+            plt.legend(bbox_to_anchor=(0.04, 1), prop={"size": 17})
+            plt.subplot(1, 2, 2)
+            plt.title("prototype assignments", size=23)
+            for c in range(self.prototype_vectors.shape[0]):
+                plt.scatter(
+                    emb2d[concept_predictions == c, 0],
+                    emb2d[concept_predictions == c, 1],
+                    label="p" + str(c),
+                )
+            plt.legend(prop={"size": 17})
 
-                if self.prototype_vectors.shape[1] > 2:
-                    print(pca.explained_variance_ratio_)
-                fig.supxlabel("principal comp. 1", size=20)
-                fig.supylabel("principal comp. 2", size=20)
-                plt.show()
+            if self.prototype_vectors.shape[1] > 2:
+                print(pca.explained_variance_ratio_)
+            fig.supxlabel("principal comp. 1", size=20)
+            fig.supylabel("principal comp. 2", size=20)
+            plt.show()
 
-            # Extract logic formulas
-            if isinstance(self.len_model[0], te.nn.logic.EntropyLinear) and plot:
-                print("Alpha norms:")
-                print(self.len_model[0].alpha_norm)
+        # Extract logic formulas
+        if isinstance(self.len_model[0], te.nn.logic.EntropyLinear) and plot:
+            print("Alpha norms:")
+            print(self.len_model[0].alpha_norm)
 
-            self.len_model.to("cpu")
-            x_train = x_train.detach().cpu()
-            y_train_1h = y_train_1h.cpu()
+        self.len_model.to("cpu")
+        x_train = x_train.detach().cpu()
+        y_train_1h = y_train_1h.cpu()
 
-            explanation0, explanation_raw = entropy.explain_class(
+        explanation0, explanation_raw = entropy.explain_class(
+            self.len_model,
+            x_train,
+            y_train_1h,
+            train_mask=torch.arange(x_train.shape[0]).long(),
+            val_mask=torch.arange(x_train.shape[0]).long(),
+            target_class=0,
+            max_accuracy=True,
+            topk_explanations=3000,
+            try_all=False,
+        )
+        accuracy0, preds = test_explanation(
+            explanation0,
+            x_train,
+            y_train_1h,
+            target_class=0,
+            mask=torch.arange(x_train.shape[0]).long(),
+            material=False,
+        )
+
+        cluster_accs = utils.get_cluster_accuracy(concept_predictions, le_classes)
+        if plot:
+            print(
+                f"Concept Purity: {np.mean(cluster_accs):2f} +- {np.std(cluster_accs):2f}"
+            )
+            print(
+                "Concept distribution: ",
+                np.unique(concept_predictions, return_counts=True),
+            )
+            print("Logic formulas:")
+            print("For class 0:")
+            print(
+                accuracy0,
+                utils.rewrite_formula_to_close(
+                    utils.assemble_raw_explanations(explanation_raw)
+                ),
+            )
+
+        explanation1, explanation_raw = entropy.explain_class(
+            self.len_model,
+            x_train,
+            y_train_1h,
+            train_mask=torch.arange(x_train.shape[0]).long(),
+            val_mask=torch.arange(x_train.shape[0]).long(),
+            target_class=1,
+            max_accuracy=True,
+            topk_explanations=3000,
+            try_all=False,
+        )
+        accuracy1, preds = test_explanation(
+            explanation1,
+            x_train,
+            y_train_1h,
+            target_class=1,
+            mask=torch.arange(x_train.shape[0]).long(),
+            material=False,
+        )
+
+        if plot:
+            print("For class 1:")
+            print(
+                accuracy1,
+                utils.rewrite_formula_to_close(
+                    utils.assemble_raw_explanations(explanation_raw)
+                ),
+            )
+
+        if self.num_classes == 3:
+            explanation2, explanation_raw = entropy.explain_class(
                 self.len_model,
                 x_train,
                 y_train_1h,
                 train_mask=torch.arange(x_train.shape[0]).long(),
                 val_mask=torch.arange(x_train.shape[0]).long(),
-                target_class=0,
+                target_class=2,
                 max_accuracy=True,
                 topk_explanations=3000,
                 try_all=False,
             )
-            accuracy0, preds = test_explanation(
-                explanation0,
+            accuracy2, preds = test_explanation(
+                explanation2,
                 x_train,
                 y_train_1h,
-                target_class=0,
+                target_class=2,
                 mask=torch.arange(x_train.shape[0]).long(),
                 material=False,
             )
-
-            cluster_accs = utils.get_cluster_accuracy(concept_predictions, le_classes)
             if plot:
+                print("For class 2:")
                 print(
-                    f"Concept Purity: {np.mean(cluster_accs):2f} +- {np.std(cluster_accs):2f}"
-                )
-                print(
-                    "Concept distribution: ",
-                    np.unique(concept_predictions, return_counts=True),
-                )
-                print("Logic formulas:")
-                print("For class 0:")
-                print(
-                    accuracy0,
+                    accuracy2,
                     utils.rewrite_formula_to_close(
                         utils.assemble_raw_explanations(explanation_raw)
                     ),
                 )
-
-            explanation1, explanation_raw = entropy.explain_class(
-                self.len_model,
+            accuracy, preds = test_explanations(
+                [explanation0, explanation1, explanation2],
                 x_train,
                 y_train_1h,
-                train_mask=torch.arange(x_train.shape[0]).long(),
-                val_mask=torch.arange(x_train.shape[0]).long(),
-                target_class=1,
-                max_accuracy=True,
-                topk_explanations=3000,
-                try_all=False,
-            )
-            accuracy1, preds = test_explanation(
-                explanation1,
-                x_train,
-                y_train_1h,
-                target_class=1,
                 mask=torch.arange(x_train.shape[0]).long(),
                 material=False,
             )
+            logic_acc = hmean([accuracy0, accuracy1, accuracy2])
+        else:
+            accuracy, preds = test_explanations(
+                [explanation0, explanation1],
+                x_train,
+                y_train_1h,
+                mask=torch.arange(x_train.shape[0]).long(),
+                material=False,
+            )
+            logic_acc = hmean([accuracy0, accuracy1])
 
-            if plot:
-                print("For class 1:")
-                print(
-                    accuracy1,
-                    utils.rewrite_formula_to_close(
-                        utils.assemble_raw_explanations(explanation_raw)
-                    ),
-                )
+        if plot:
+            print("Accuracy as classifier: ", round(accuracy, 4))
+            print(
+                "LEN fidelity: ",
+                sum(y_train_1h[:, :].eq(y_pred[:, :] > 0).sum(1) == self.num_classes) / len(y_pred),
+            )
 
-            if self.num_classes == 3:
-                explanation2, explanation_raw = entropy.explain_class(
-                    self.len_model,
-                    x_train,
-                    y_train_1h,
-                    train_mask=torch.arange(x_train.shape[0]).long(),
-                    val_mask=torch.arange(x_train.shape[0]).long(),
-                    target_class=2,
-                    max_accuracy=True,
-                    topk_explanations=3000,
-                    try_all=False,
-                )
-                accuracy2, preds = test_explanation(
-                    explanation2,
-                    x_train,
-                    y_train_1h,
-                    target_class=2,
-                    mask=torch.arange(x_train.shape[0]).long(),
-                    material=False,
-                )
-                if plot:
-                    print("For class 2:")
-                    print(
-                        accuracy2,
-                        utils.rewrite_formula_to_close(
-                            utils.assemble_raw_explanations(explanation_raw)
-                        ),
-                    )
-                accuracy, preds = test_explanations(
-                    [explanation0, explanation1, explanation2],
-                    x_train,
-                    y_train_1h,
-                    mask=torch.arange(x_train.shape[0]).long(),
-                    material=False,
-                )
-                logic_acc = hmean([accuracy0, accuracy1, accuracy2])
-            else:
-                accuracy, preds = test_explanations(
-                    [explanation0, explanation1],
-                    x_train,
-                    y_train_1h,
-                    mask=torch.arange(x_train.shape[0]).long(),
-                    material=False,
-                )
-                logic_acc = hmean([accuracy0, accuracy1])
-
-            if plot:
-                print("Accuracy as classifier: ", round(accuracy, 4))
-                print(
-                    "LEN fidelity: ",
-                    sum(y_train_1h[:, :].eq(y_pred[:, :] > 0).sum(1) == self.num_classes) / len(y_pred),
-                )
-
-            print()
+        print()
         self.len_model.to(self.device)
 
     def compute_losses(
@@ -567,17 +544,6 @@ class GLGExplainer(torch.nn.Module):
         - concept_entropy_loss: Encourage decisive prototype assignments
         - distribution_entropy_loss: Encourage balanced prototype usage
         """
-        # Debug mode: skip LEN and directly classify prototypes
-        if self.hyper["debug_prototypes"]:
-            loss, r1_loss, r2_loss, debug_loss = self.debug_prototypes(
-                le_embeddings, prototype_assignements, le_y
-            )
-            total_losses["loss"] += loss.detach()
-            total_losses["r1_loss"] += r1_loss.detach()
-            total_losses["r2_loss"] += r2_loss.detach()
-            total_losses["debug_loss"] += debug_loss.detach()
-            return None, prototype_assignements
-
         # Main classification loss through LEN
         y_pred = self.len_model(concept_vector).squeeze(-1)
         len_loss = 0.5 * self.loss_len(
@@ -761,7 +727,7 @@ def LEN(input_shape, temperature, n_classes=2, remove_attention=False):
     """Logic Explainer Network - combines prototypes into predictions."""
     layers = [
         te.nn.EntropyLinear(
-            input_shape,
+            input_shape,  # num prototypes (m), usually 10
             10,
             n_classes=n_classes,
             temperature=temperature,
@@ -770,6 +736,6 @@ def LEN(input_shape, temperature, n_classes=2, remove_attention=False):
         torch.nn.LeakyReLU(),
         torch.nn.Linear(10, 5),
         torch.nn.LeakyReLU(),
-        torch.nn.Linear(5, 1),
+        torch.nn.Linear(5, 1),  # only one to be able to be trained with the original graph target (which is binary!)
     ]
     return torch.nn.Sequential(*layers)

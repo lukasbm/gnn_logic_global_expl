@@ -10,6 +10,92 @@ from torch_geometric.loader import DataLoader
 from torch_geometric.utils import from_networkx, to_networkx
 
 
+def _compute_weight_sum_features(adj):
+    """Sum edge weights for each node."""
+    G = nx.from_numpy_array(adj)
+    weights = nx.get_edge_attributes(G, "weight")
+
+    features = torch.zeros(len(G.nodes()))
+    for n in G.nodes():
+        # Sum weights of all incident edges
+        features[n] = sum(
+            weights.get((n, p), weights.get((p, n), 0))
+            for p in G.neighbors(n)
+        )
+    return features.reshape(-1, 1)
+
+
+def _compute_graph_features(adj):
+    """Compute structural graph features for each node."""
+    G = nx.from_numpy_array(adj)
+    num_nodes = len(G.nodes())
+    features = torch.zeros((num_nodes, 5))
+
+    # Compute graph-level metrics once (expensive operations)
+    density = nx.density(G)
+    clustering = nx.clustering(G)
+    betweenness = nx.betweenness_centrality(G)
+    closeness = nx.closeness_centrality(G)
+
+    # Average metrics across all nodes
+    avg_clustering = np.mean(list(clustering.values()))
+    avg_betweenness = np.mean(list(betweenness.values()))
+    avg_closeness = np.mean(list(closeness.values()))
+
+    # Create feature vector: [degree, density, avg_clustering, avg_betweenness, avg_closeness]
+    for n in G.nodes():
+        features[n, 0] = G.degree[n]
+        features[n, 1] = density
+        features[n, 2] = avg_clustering
+        features[n, 3] = avg_betweenness
+        features[n, 4] = avg_closeness
+
+    return features
+
+
+def _generate_features(adj, feature_type, precomputed_embeddings, idx):
+    """Generate node features based on the specified feature type."""
+    if feature_type == "same":
+        # Use constant features for all nodes
+        return torch.full((adj.shape[0], 5), 0.1)
+
+    elif feature_type == "weights_sum":
+        # Sum of edge weights per node
+        return _compute_weight_sum_features(adj)
+
+    elif feature_type == "features":
+        # Structural graph features (degree, centrality, etc.)
+        return _compute_graph_features(adj)
+
+    elif feature_type == "embeddings":
+        # Use pre-computed embeddings
+        return torch.tensor(precomputed_embeddings[idx])
+
+    raise ValueError(f"Unknown feature_type: {feature_type}")
+
+
+def _create_data_object(i, adj, feature_type, belonging, y, task_y, precomputed_embeddings):
+    """Create a single PyG Data object from adjacency matrix."""
+    # Generate node features based on selected feature type
+    features = _generate_features(adj, feature_type, precomputed_embeddings, i)
+
+    # Convert adjacency matrix to graph and extract edge information
+    G = nx.from_numpy_array(adj)
+    t = from_networkx(G)
+
+    return Data(
+        x=features,
+        edge_index=t.edge_index,
+        edge_attr=torch.tensor(t.weight).reshape(-1, 1),
+        num_nodes=adj.shape[0],
+        y=torch.tensor(int(y[i]), dtype=torch.long) if y is not None else None,  # Local explanation type
+        task_y=torch.tensor(int(task_y[belonging[i]]), dtype=torch.long) if y is not None else None,
+        # Original graph class
+        le_id=torch.tensor(i, dtype=torch.long),
+        graph_id=belonging[i],
+    )
+
+
 class LocalExplanationsDataset(InMemoryDataset):
     """
     PyG Dataset object containing all disconnected local explanations.
@@ -35,7 +121,7 @@ class LocalExplanationsDataset(InMemoryDataset):
 
         # Convert each adjacency matrix to a PyG Data object with computed features
         data_list = [
-            self._create_data_object(i, adj, feature_type, belonging, y, task_y, precomputed_embeddings)
+            _create_data_object(i, adj, feature_type, belonging, y, task_y, precomputed_embeddings)
             for i, adj in enumerate(adjs)
         ]
 
@@ -47,87 +133,6 @@ class LocalExplanationsDataset(InMemoryDataset):
 
         # Collate into a single batch for efficient processing
         self.data, self.slices = self.collate(data_list)
-
-    def _create_data_object(self, i, adj, feature_type, belonging, y, task_y, precomputed_embeddings):
-        """Create a single PyG Data object from adjacency matrix."""
-        # Generate node features based on selected feature type
-        features = self._generate_features(adj, feature_type, precomputed_embeddings, i)
-
-        # Convert adjacency matrix to graph and extract edge information
-        G = nx.from_numpy_array(adj)
-        t = from_networkx(G)
-
-        return Data(
-            x=features,
-            edge_index=t.edge_index,
-            edge_attr=torch.tensor(t.weight).reshape(-1, 1),
-            num_nodes=adj.shape[0],
-            y=torch.tensor(int(y[i]), dtype=torch.long) if y is not None else None,  # Local explanation type
-            task_y=torch.tensor(int(task_y[belonging[i]]), dtype=torch.long) if y is not None else None,  # Original graph class
-            le_id=torch.tensor(i, dtype=torch.long),
-            graph_id=belonging[i],
-        )
-
-    def _generate_features(self, adj, feature_type, precomputed_embeddings, idx):
-        """Generate node features based on the specified feature type."""
-        if feature_type == "same":
-            # Use constant features for all nodes
-            return torch.full((adj.shape[0], 5), 0.1)
-
-        elif feature_type == "weights_sum":
-            # Sum of edge weights per node
-            return self._compute_weight_sum_features(adj)
-
-        elif feature_type == "features":
-            # Structural graph features (degree, centrality, etc.)
-            return self._compute_graph_features(adj)
-
-        elif feature_type == "embeddings":
-            # Use pre-computed embeddings
-            return torch.tensor(precomputed_embeddings[idx])
-
-        raise ValueError(f"Unknown feature_type: {feature_type}")
-
-    def _compute_weight_sum_features(self, adj):
-        """Sum edge weights for each node."""
-        G = nx.from_numpy_array(adj)
-        weights = nx.get_edge_attributes(G, "weight")
-
-        features = torch.zeros(len(G.nodes()))
-        for n in G.nodes():
-            # Sum weights of all incident edges
-            features[n] = sum(
-                weights.get((n, p), weights.get((p, n), 0))
-                for p in G.neighbors(n)
-            )
-        return features.reshape(-1, 1)
-
-    def _compute_graph_features(self, adj):
-        """Compute structural graph features for each node."""
-        G = nx.from_numpy_array(adj)
-        num_nodes = len(G.nodes())
-        features = torch.zeros((num_nodes, 5))
-
-        # Compute graph-level metrics once (expensive operations)
-        density = nx.density(G)
-        clustering = nx.clustering(G)
-        betweenness = nx.betweenness_centrality(G)
-        closeness = nx.closeness_centrality(G)
-
-        # Average metrics across all nodes
-        avg_clustering = np.mean(list(clustering.values()))
-        avg_betweenness = np.mean(list(betweenness.values()))
-        avg_closeness = np.mean(list(closeness.values()))
-
-        # Create feature vector: [degree, density, avg_clustering, avg_betweenness, avg_closeness]
-        for n in G.nodes():
-            features[n, 0] = G.degree[n]
-            features[n, 1] = density
-            features[n, 2] = avg_clustering
-            features[n, 3] = avg_betweenness
-            features[n, 4] = avg_closeness
-
-        return features
 
 
 class GroupBatchSampler:
