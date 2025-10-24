@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="SELECTIVE" />
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="9c14d2a7-16ae-45bf-ae81-25a3b413b56b" name="Changes" comment="idk">
+      <change beforePath="$PROJECT_DIR$/code/BAMultiShapes.ipynb" beforeDir="false" afterPath="$PROJECT_DIR$/code/BAMultiShapes.ipynb" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/Mutagenicity.ipynb" beforeDir="false" afterPath="$PROJECT_DIR$/code/Mutagenicity.ipynb" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/code/utils.py" beforeDir="false" afterPath="$PROJECT_DIR$/code/utils.py" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 0
+}</component>
+  <component name="ProjectId" id="33pI3dR62cFQ7nqROIUBD6NJ7MT" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ASKED_SHARE_PROJECT_CONFIGURATION_FILES&quot;: &quot;true&quot;,
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;master&quot;,
+    &quot;junie.onboarding.icon.badge.shown&quot;: &quot;true&quot;,
+    &quot;last_opened_file_path&quot;: &quot;/homes/biertank/lukas/Documents/test/GLGExplainer&quot;,
+    &quot;settings.editor.selected.configurable&quot;: &quot;com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable&quot;,
+    &quot;to.speed.mode.migration.done&quot;: &quot;true&quot;
+  }
+}</component>
+  <component name="SharedIndexes">
+    <attachedChunks>
+      <set>
+        <option value="bundled-python-sdk-164cda30dcd9-0af03a5fa574-com.jetbrains.pycharm.pro.sharedIndexes.bundled-PY-252.26830.99" />
+      </set>
+    </attachedChunks>
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="9c14d2a7-16ae-45bf-ae81-25a3b413b56b" name="Changes" comment="" />
+      <created>1760007389034</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1760007389034</updated>
+      <workItem from="1760007390231" duration="3059000" />
+      <workItem from="1760103655098" duration="2175000" />
+      <workItem from="1760428963322" duration="8296000" />
+      <workItem from="1760527351953" duration="697000" />
+      <workItem from="1760538618789" duration="6551000" />
+      <workItem from="1760945594270" duration="3069000" />
+      <workItem from="1760952773391" duration="26492000" />
+      <workItem from="1761134475488" duration="25109000" />
+      <workItem from="1761229762400" duration="4379000" />
+      <workItem from="1761293884711" duration="1336000" />
+      <workItem from="1761296118092" duration="1239000" />
+    </task>
+    <task id="LOCAL-00001" summary="the code is proper dogshit">
+      <option name="closed" value="true" />
+      <created>1761062664998</created>
+      <option name="number" value="00001" />
+      <option name="presentableId" value="LOCAL-00001" />
+      <option name="project" value="LOCAL" />
+      <updated>1761062664998</updated>
+    </task>
+    <task id="LOCAL-00002" summary="have it cleaned up a bit">
+      <option name="closed" value="true" />
+      <created>1761063510329</created>
+      <option name="number" value="00002" />
+      <option name="presentableId" value="LOCAL-00002" />
+      <option name="project" value="LOCAL" />
+      <updated>1761063510329</updated>
+    </task>
+    <task id="LOCAL-00003" summary="have it cleaned up a bit">
+      <option name="closed" value="true" />
+      <created>1761063802748</created>
+      <option name="number" value="00003" />
+      <option name="presentableId" value="LOCAL-00003" />
+      <option name="project" value="LOCAL" />
+      <updated>1761063802748</updated>
+    </task>
+    <task id="LOCAL-00004" summary="have it add comments">
+      <option name="closed" value="true" />
+      <created>1761064094556</created>
+      <option name="number" value="00004" />
+      <option name="presentableId" value="LOCAL-00004" />
+      <option name="project" value="LOCAL" />
+      <updated>1761064094556</updated>
+    </task>
+    <task id="LOCAL-00005" summary="clean up">
+      <option name="closed" value="true" />
+      <created>1761065382808</created>
+      <option name="number" value="00005" />
+      <option name="presentableId" value="LOCAL-00005" />
+      <option name="project" value="LOCAL" />
+      <updated>1761065382808</updated>
+    </task>
+    <task id="LOCAL-00006" summary="idk">
+      <option name="closed" value="true" />
+      <created>1761229697512</created>
+      <option name="number" value="00006" />
+      <option name="presentableId" value="LOCAL-00006" />
+      <option name="project" value="LOCAL" />
+      <updated>1761229697512</updated>
+    </task>
+    <option name="localTasksCounter" value="7" />
+    <servers />
+  </component>
+  <component name="VcsManagerConfiguration">
+    <MESSAGE value="the code is proper dogshit" />
+    <MESSAGE value="have it cleaned up a bit" />
+    <MESSAGE value="have it add comments" />
+    <MESSAGE value="clean up" />
+    <MESSAGE value="idk" />
+    <option name="LAST_COMMIT_MESSAGE" value="idk" />
+  </component>
+  <component name="XDebuggerManager">
+    <breakpoint-manager>
+      <breakpoints>
+        <line-breakpoint enabled="true" suspend="THREAD" type="jupyter-line">
+          <url>file://$PROJECT_DIR$/code/BAMultiShapes.ipynb</url>
+          <line>24</line>
+          <option name="timeStamp" value="7" />
+        </line-breakpoint>
+      </breakpoints>
+    </breakpoint-manager>
+  </component>
+</project>

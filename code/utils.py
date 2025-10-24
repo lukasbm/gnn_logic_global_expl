@@ -109,7 +109,7 @@ class EarlyStopping():
         self.patience = patience
         self.wait = 0
         self.stopped_epoch = 0
-        self.best = np.Inf
+        self.best = np.inf
         self.best_epoch = 0
         self.stop_training = False
     
